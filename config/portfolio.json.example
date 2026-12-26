@@ -1,0 +1,29 @@
+{
+  "_instructions": "Template for Qorvex portfolio config. Copy this file to config/portfolio.json and replace the sample data with your own positions. 'holdings' is an array of share positions (symbol + shares). 'options' is an array of option positions (symbol, strike, right: call|put, expiry: YYYY-MM-DD, contracts, optional direction: long|short, optional premium). 'cashUsd' is uninvested cash in USD. You can also use weight instead of shares for a holding (legacy/equal-style input), but shares are recommended.",
+  "cashUsd": 25000,
+  "holdings": [
+    { "symbol": "AAPL", "shares": 50 },
+    { "symbol": "MSFT", "shares": 30 },
+    { "symbol": "JPM", "shares": 40 },
+    { "symbol": "XOM", "shares": 60 },
+    { "symbol": "VOO", "shares": 25 }
+  ],
+  "options": [
+    {
+      "symbol": "AAPL",
+      "strike": 220,
+      "right": "call",
+      "expiry": "2027-01-15",
+      "contracts": 1,
+      "direction": "long"
+    },
+    {
+      "symbol": "SPY",
+      "strike": 500,
+      "right": "put",
+      "expiry": "2026-09-18",
+      "contracts": 2,
+      "direction": "long"
+    }
+  ]
+}
