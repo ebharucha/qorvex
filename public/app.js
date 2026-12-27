@@ -31,7 +31,18 @@
   let selectedPortfolioKey = null;
   let hoveredPortfolioKey = null;
   let portfolioConfigSaveTimer = null;
+  let portfolioConfigRevision = 0;
+  let portfolioConfigDirty = false;
+  let lastSavedPortfolioFingerprint = null;
+  let portfolioLoadedForUserId = null;
   let portfolioSort = { key: 'weight', direction: 'desc' };
+
+  const auth = window.qorvexAuth || null;
+  let authState = auth?.getState?.() || { configured: false, ready: false, user: null };
+  const portfolioSyncStatus = document.getElementById('portfolioSyncStatus');
+  const portfolioEntrySection = document.getElementById('portfolioEntrySection');
+  const portfolioResultsSection = document.getElementById('portfolioResultsSection');
+  const portfolioAuthGate = document.getElementById('portfolioAuthGate');
 
   const SIGNAL_SCORE_INFO = `
     <div class="pf-tip-head">Signal Score <span>0–100 technical heuristic · Not advice</span></div>
@@ -972,6 +983,13 @@
   }
 
   async function runPortfolioAnalysis() {
+    if (!isSignedIn()) {
+      portfolioError.style.display = 'block';
+      portfolioError.textContent = 'Sign in with Google to analyze and save your private portfolio.';
+      setPortfolioSyncStatus('Sign in required', 'warn');
+      return;
+    }
+
     clearTimeout(portfolioConfigSaveTimer);
     await persistPortfolioConfig();
     const holdings = parseHoldingsInput(holdingsInput.value);
@@ -1359,9 +1377,91 @@
     if (portfolioInfoTip) portfolioInfoTip.style.display = 'none';
   }
 
-  function savePortfolioConfig() {
+  function setPortfolioSyncStatus(text, tone) {
+    if (!portfolioSyncStatus) return;
+    portfolioSyncStatus.textContent = text;
+    portfolioSyncStatus.dataset.tone = tone || '';
+  }
+
+  function currentPortfolioFingerprint() {
+    return JSON.stringify({
+      cashUsd: Math.max(0, Number(cashInput?.value) || 0),
+      holdings: parseHoldingsInput(holdingsInput?.value || ''),
+      options: parseOptionsInput(optionsInput?.value || ''),
+    });
+  }
+
+  function isSignedIn() {
+    return !!authState?.user;
+  }
+
+  function isAuthReady() {
+    return !!authState?.ready;
+  }
+
+  function authHeaders(token) {
+    return token ? { Authorization: `Bearer ${token}` } : {};
+  }
+
+  function applyPortfolioGateState() {
+    const signedIn = isSignedIn();
+    if (portfolioAuthGate) portfolioAuthGate.style.display = signedIn ? 'none' : 'block';
+    if (portfolioEntrySection) portfolioEntrySection.style.display = signedIn ? '' : 'none';
+    if (portfolioResultsSection) portfolioResultsSection.style.display = signedIn ? '' : 'none';
+
+    if (!authState?.configured) {
+      setPortfolioSyncStatus('Auth not configured', 'warn');
+      return;
+    }
+    if (!isAuthReady()) {
+      setPortfolioSyncStatus('Checking sign-in…', 'muted');
+      return;
+    }
+    if (!signedIn) {
+      setPortfolioSyncStatus('Sign in required', 'warn');
+      return;
+    }
+    if (!portfolioLoadedForUserId) {
+      setPortfolioSyncStatus('Loading portfolio…', 'muted');
+    }
+  }
+
+  function clearPortfolioView() {
+    if (portfolioError) { portfolioError.style.display = 'none'; portfolioError.textContent = ''; }
+    if (portfolioErrors) portfolioErrors.innerHTML = '';
+    if (portfolioSummaryCard) { portfolioSummaryCard.style.display = 'none'; portfolioSummaryCard.innerHTML = ''; }
+    if (portfolioWorkspace) portfolioWorkspace.style.display = 'none';
+    if (portfolioTableBody) portfolioTableBody.innerHTML = '';
+    if (portfolioMeta) portfolioMeta.textContent = '';
+    if (portfolioSubtitle) portfolioSubtitle.textContent = 'Sign in to load your saved portfolio, then run the analysis to see portfolio health, per-position recommendations, and macro-aware actions.';
+    portfolioRows = [];
+    hidePortfolioHover();
+    closePortfolioDetail();
+  }
+
+  function cancelPendingPortfolioSave() {
     clearTimeout(portfolioConfigSaveTimer);
-    portfolioConfigSaveTimer = setTimeout(() => persistPortfolioConfig(), 250);
+    portfolioConfigSaveTimer = null;
+    portfolioConfigRevision += 1; // invalidate any in-flight save
+    portfolioConfigDirty = false;
+  }
+
+  function resetPortfolioEditor() {
+    cancelPendingPortfolioSave();
+    if (holdingsInput) holdingsInput.value = '';
+    if (optionsInput) optionsInput.value = '';
+    if (cashInput) cashInput.value = '0';
+    lastSavedPortfolioFingerprint = currentPortfolioFingerprint();
+    portfolioConfigDirty = false;
+  }
+
+  function savePortfolioConfig() {
+    if (!isSignedIn()) return;
+    portfolioConfigRevision += 1;
+    portfolioConfigDirty = true;
+    setPortfolioSyncStatus('Saving…', 'muted');
+    clearTimeout(portfolioConfigSaveTimer);
+    portfolioConfigSaveTimer = setTimeout(() => persistPortfolioConfig(), 450);
   }
 
   function holdingsToEditorText(value) {
@@ -1403,32 +1503,96 @@
   }
 
   async function persistPortfolioConfig() {
+    if (!isSignedIn()) return;
+    const token = await auth?.getAccessToken?.();
+    if (!token) {
+      setPortfolioSyncStatus('Sign in to save', 'warn');
+      return;
+    }
+
+    const revision = portfolioConfigRevision;
+    const payload = {
+      cashUsd: Math.max(0, Number(cashInput.value) || 0),
+      holdings: parseHoldingsInput(holdingsInput.value),
+      options: parseOptionsInput(optionsInput.value),
+    };
+
     try {
       const res = await fetch('/api/portfolio-config', {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          cashUsd: Math.max(0, Number(cashInput.value) || 0),
-          holdings: parseHoldingsInput(holdingsInput.value),
-          options: parseOptionsInput(optionsInput.value),
-        }),
+        headers: { 'Content-Type': 'application/json', ...authHeaders(token) },
+        body: JSON.stringify(payload),
       });
-      if (!res.ok) throw new Error('Portfolio config save failed');
-    } catch {
-      // Portfolio analysis remains usable if persistence is temporarily unavailable.
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(result.error || 'Could not save your portfolio.');
+
+      if (revision === portfolioConfigRevision) {
+        portfolioConfigDirty = false;
+        lastSavedPortfolioFingerprint = JSON.stringify(payload);
+        if (portfolioError) { portfolioError.style.display = 'none'; portfolioError.textContent = ''; }
+        if (result.config) applyPortfolioConfigToEditor(result.config, { markClean: true });
+        else setPortfolioSyncStatus('Saved', 'ok');
+      }
+    } catch (error) {
+      if (revision === portfolioConfigRevision) {
+        portfolioConfigDirty = true; // keep dirty so user can retry
+        const msg = error.message || 'Save failed';
+        setPortfolioSyncStatus(msg, 'error');
+        if (portfolioError) {
+          portfolioError.style.display = 'block';
+          portfolioError.textContent = `Could not save your portfolio: ${msg}`;
+        }
+      }
     }
   }
 
-  async function loadPortfolioConfig() {
+  function portfolioPayloadFingerprint(config) {
+    if (!config) return null;
+    return JSON.stringify({
+      cashUsd: Number(config.cashUsd) || 0,
+      holdings: parseHoldingsInput(holdingsToEditorText(config.holdings)),
+      options: parseOptionsInput(optionsToEditorText(config.options)),
+    });
+  }
+
+  function applyPortfolioConfigToEditor(config, { markClean = false } = {}) {
+    holdingsInput.value = holdingsToEditorText(config.holdings);
+    optionsInput.value = optionsToEditorText(config.options);
+    cashInput.value = Number(config.cashUsd) || 0;
+    if (markClean) {
+      lastSavedPortfolioFingerprint = currentPortfolioFingerprint();
+      portfolioConfigDirty = false;
+      setPortfolioSyncStatus(config.updatedAt ? `Saved ${formatAsOf(config.updatedAt)}` : 'Saved', 'ok');
+    }
+  }
+
+  async function loadPortfolioConfig({ force = false } = {}) {
+    if (!isSignedIn()) return;
+    const token = await auth?.getAccessToken?.();
+    if (!token) {
+      setPortfolioSyncStatus('Sign in to save', 'warn');
+      return;
+    }
+    if (portfolioConfigDirty && !force) return;
+
+    setPortfolioSyncStatus('Loading portfolio…', 'muted');
     try {
-      const res = await fetch('/api/portfolio-config', { cache: 'no-store' });
-      if (!res.ok) return;
-      const config = await res.json();
-      holdingsInput.value = holdingsToEditorText(config.holdings);
-      optionsInput.value = optionsToEditorText(config.options);
-      cashInput.value = Number(config.cashUsd) || 0;
-    } catch {
-      // Keep the inline defaults if the config endpoint is unavailable.
+      const res = await fetch('/api/portfolio-config', {
+        cache: 'no-store',
+        headers: authHeaders(token),
+      });
+      const config = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(config.error || 'Could not load your portfolio.');
+      applyPortfolioConfigToEditor(config, { markClean: true });
+      portfolioLoadedForUserId = authState.user?.id || null;
+      if (portfolioError) { portfolioError.style.display = 'none'; portfolioError.textContent = ''; }
+    } catch (error) {
+      const msg = error.message || 'Could not load portfolio';
+      setPortfolioSyncStatus(msg, 'error');
+      if (portfolioError) {
+        portfolioError.style.display = 'block';
+        portfolioError.textContent = `Could not load your saved portfolio: ${msg}. If this is a new Supabase project, make sure you ran supabase/schema.sql in the SQL Editor.`;
+      }
     }
   }
 
@@ -1902,8 +2066,28 @@
     } else {
       cryptoInput.value = 'BTC-USD, ETH-USD, SOL-USD';
     }
+  }
 
-    loadPortfolioConfig();
+  async function handleAuthStateChange(next) {
+    authState = next || auth?.getState?.() || { configured: false, ready: false, user: null };
+    applyPortfolioGateState();
+
+    const userId = authState.user?.id || null;
+    if (!authState.ready) return;
+
+    if (!userId) {
+      portfolioLoadedForUserId = null;
+      resetPortfolioEditor();
+      clearPortfolioView();
+      setPortfolioSyncStatus(authState.configured ? 'Sign in required' : 'Auth not configured', 'warn');
+      return;
+    }
+
+    if (userId !== portfolioLoadedForUserId) {
+      clearPortfolioView();
+      // Don't overwrite in-progress edits (e.g. user started typing during sign-in).
+      await loadPortfolioConfig({ force: !portfolioConfigDirty });
+    }
   }
 
   initFromUrl();
@@ -1911,4 +2095,9 @@
     input.addEventListener('input', savePortfolioConfig);
     input.addEventListener('change', savePortfolioConfig);
   });
+
+  if (auth?.onChange) {
+    auth.onChange((state) => { void handleAuthStateChange(state); });
+  }
+  void handleAuthStateChange(authState);
 })();

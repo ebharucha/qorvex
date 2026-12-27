@@ -23,9 +23,12 @@ loadDotEnv();
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PUBLIC_DIR = path.join(__dirname, 'public');
-const CONFIG_DIR = path.join(__dirname, 'config');
-const PORTFOLIO_CONFIG_FILE = path.join(CONFIG_DIR, 'portfolio.json');
 const PORT = process.env.PORT ? Number(process.env.PORT) : 3000;
+
+const SUPABASE_URL = (process.env.SUPABASE_URL || '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = (process.env.SUPABASE_ANON_KEY || '').trim();
+const PORTFOLIO_TABLE = 'portfolios';
+const DEFAULT_PORTFOLIO_NAME = 'Primary Portfolio';
 
 // Macro is expensive to fetch (many upstream symbols). Cache it briefly so
 // analyze/portfolio requests still get rates/credit/vol context without a
@@ -1146,15 +1149,120 @@ async function handleMacroRegime(req, res, urlObj) {
 
 const DEFAULT_PORTFOLIO_CONFIG = {
   cashUsd: 0,
-  holdings: [
-    { symbol: 'AAPL', shares: 100 },
-    { symbol: 'MSFT', shares: 60 },
-    { symbol: 'NVDA', shares: 40 },
-    { symbol: 'GOOGL', shares: 30 },
-    { symbol: 'SGOV', shares: 200 },
-  ],
+  holdings: [],
   options: [],
 };
+
+function getSupabaseConfig() {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  return { url: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY };
+}
+
+function getBearerToken(req) {
+  const header = String(req.headers?.authorization || '');
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : null;
+}
+
+async function supabaseFetch(pathname, { method = 'GET', token, body, query, prefer } = {}) {
+  const cfg = getSupabaseConfig();
+  if (!cfg) throw new Error('SUPABASE_NOT_CONFIGURED');
+  const url = new URL(`${cfg.url}/rest/v1/${pathname.replace(/^\/+/, '')}`);
+  if (query) {
+    for (const [key, value] of Object.entries(query)) {
+      if (value != null) url.searchParams.set(key, String(value));
+    }
+  }
+  const headers = {
+    apikey: cfg.anonKey,
+    Accept: 'application/json',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+  if (prefer) headers.Prefer = prefer;
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+
+  const response = await fetch(url, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+
+  if (!response.ok) {
+    const message = (data && typeof data === 'object' && (data.message || data.error_description || data.error))
+      ? (data.message || data.error_description || data.error)
+      : `Supabase request failed (${response.status})`;
+    const err = new Error(message);
+    err.status = response.status;
+    err.details = data;
+    throw err;
+  }
+  return data;
+}
+
+async function getSupabaseUser(req) {
+  const token = getBearerToken(req);
+  if (!token) return { token: null, user: null };
+
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    const err = new Error('Supabase is not configured on the server.');
+    err.status = 503;
+    throw err;
+  }
+
+  const response = await fetch(`${cfg.url}/auth/v1/user`, {
+    headers: {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${token}`,
+      Accept: 'application/json',
+    },
+  });
+
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try { data = JSON.parse(text); } catch { data = text; }
+  }
+
+  if (!response.ok) {
+    const err = new Error((data && (data.msg || data.error_description || data.message)) || 'Invalid or expired session.');
+    err.status = response.status === 401 ? 401 : response.status;
+    throw err;
+  }
+
+  return { token, user: data };
+}
+
+async function requireSupabaseUser(req, res) {
+  const cfg = getSupabaseConfig();
+  if (!cfg) {
+    sendJson(res, 503, { error: 'Supabase is not configured. Set SUPABASE_URL and SUPABASE_ANON_KEY on the server.' });
+    return null;
+  }
+  const token = getBearerToken(req);
+  if (!token) {
+    sendJson(res, 401, { error: 'Sign in required.' });
+    return null;
+  }
+  try {
+    const { user } = await getSupabaseUser(req);
+    if (!user?.id) {
+      sendJson(res, 401, { error: 'Sign in required.' });
+      return null;
+    }
+    return { token, user };
+  } catch (error) {
+    const status = error.status === 401 ? 401 : 500;
+    sendJson(res, status, { error: status === 401 ? 'Your session expired. Please sign in again.' : (error.message || 'Could not verify session.') });
+    return null;
+  }
+}
 
 function normalizeHoldingsConfig(value) {
   if (typeof value === 'string') return holdingsTextToConfig(value);
@@ -1294,27 +1402,125 @@ function normalizePortfolioConfig(value = {}) {
   };
 }
 
-function readPortfolioConfig() {
+function portfolioRowToConfig(row) {
+  const config = normalizePortfolioConfig(row?.holdings || DEFAULT_PORTFOLIO_CONFIG);
+  return {
+    ...config,
+    updatedAt: row?.updated_at || null,
+    name: row?.name || DEFAULT_PORTFOLIO_NAME,
+  };
+}
+
+async function readPortfolioConfigForUser(auth) {
+  const rows = await supabaseFetch(PORTFOLIO_TABLE, {
+    token: auth.token,
+    query: {
+      select: 'id,name,holdings,updated_at',
+      user_id: `eq.${auth.user.id}`,
+      name: `eq.${DEFAULT_PORTFOLIO_NAME}`,
+      limit: '1',
+    },
+  });
+  const row = Array.isArray(rows) ? rows[0] : null;
+  if (row) return portfolioRowToConfig(row);
+
+  // Create an empty default row on first access so future saves are a clean upsert.
+  const created = await supabaseFetch(PORTFOLIO_TABLE, {
+    method: 'POST',
+    token: auth.token,
+    prefer: 'return=representation',
+    query: { select: 'id,name,holdings,updated_at' },
+    body: {
+      user_id: auth.user.id,
+      name: DEFAULT_PORTFOLIO_NAME,
+      holdings: DEFAULT_PORTFOLIO_CONFIG,
+    },
+  });
+  const createdRow = Array.isArray(created) ? created[0] : created;
+  return portfolioRowToConfig(createdRow);
+}
+
+async function savePortfolioConfigForUser(auth, config) {
+  const rows = await supabaseFetch(PORTFOLIO_TABLE, {
+    method: 'POST',
+    token: auth.token,
+    prefer: 'resolution=merge-duplicates,return=representation',
+    query: {
+      on_conflict: 'user_id,name',
+      select: 'id,name,holdings,updated_at',
+    },
+    body: {
+      user_id: auth.user.id,
+      name: DEFAULT_PORTFOLIO_NAME,
+      holdings: config,
+    },
+  });
+  const row = Array.isArray(rows) ? rows[0] : rows;
+  return portfolioRowToConfig(row);
+}
+
+async function handleAuthConfig(req, res) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
+  const cfg = getSupabaseConfig();
+  return sendJson(res, 200, {
+    configured: !!cfg,
+    supabaseUrl: cfg?.url || null,
+    supabaseAnonKey: cfg?.anonKey || null,
+  });
+}
+
+async function handleAuthSession(req, res) {
+  if (req.method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed' });
+  const cfg = getSupabaseConfig();
+  if (!cfg) return sendJson(res, 200, { configured: false, user: null });
   try {
-    return normalizePortfolioConfig(JSON.parse(fs.readFileSync(PORTFOLIO_CONFIG_FILE, 'utf8')));
-  } catch {
-    fs.mkdirSync(CONFIG_DIR, { recursive: true });
-    fs.writeFileSync(PORTFOLIO_CONFIG_FILE, `${JSON.stringify(DEFAULT_PORTFOLIO_CONFIG, null, 2)}\n`, 'utf8');
-    return normalizePortfolioConfig(DEFAULT_PORTFOLIO_CONFIG);
+    const { token, user } = await getSupabaseUser(req);
+    if (!token || !user) return sendJson(res, 200, { configured: true, user: null });
+    return sendJson(res, 200, {
+      configured: true,
+      user: {
+        id: user.id,
+        email: user.email || null,
+        name: user.user_metadata?.full_name || user.user_metadata?.name || user.email || 'Signed in',
+        avatarUrl: user.user_metadata?.avatar_url || user.user_metadata?.picture || null,
+      },
+    });
+  } catch (error) {
+    const status = error.status === 401 ? 200 : 500;
+    return sendJson(res, status, status === 200
+      ? { configured: true, user: null }
+      : { error: error.message || 'Could not verify session.' });
   }
 }
 
 async function handlePortfolioConfig(req, res) {
-  if (req.method === 'GET') return sendJson(res, 200, readPortfolioConfig());
-  if (req.method !== 'PUT') return sendJson(res, 405, { error: 'Method not allowed. Use GET or PUT.' });
+  if (req.method !== 'GET' && req.method !== 'PUT') {
+    return sendJson(res, 405, { error: 'Method not allowed. Use GET or PUT.' });
+  }
+
+  const auth = await requireSupabaseUser(req, res);
+  if (!auth) return;
+
+  if (req.method === 'GET') {
+    try {
+      const config = await readPortfolioConfigForUser(auth);
+      return sendJson(res, 200, config);
+    } catch (error) {
+      const status = error.status === 400 ? 400 : 500;
+      return sendJson(res, status, { error: error.message || 'Could not load portfolio.' });
+    }
+  }
+
   try {
     const parsed = JSON.parse(await readBody(req));
     const config = normalizePortfolioConfig(parsed);
-    fs.mkdirSync(CONFIG_DIR, { recursive: true });
-    fs.writeFileSync(PORTFOLIO_CONFIG_FILE, `${JSON.stringify(config, null, 2)}\n`, 'utf8');
-    return sendJson(res, 200, { ok: true, config });
-  } catch {
-    return sendJson(res, 400, { error: 'Invalid portfolio configuration.' });
+    const saved = await savePortfolioConfigForUser(auth, config);
+    return sendJson(res, 200, { ok: true, config: saved });
+  } catch (error) {
+    const status = error instanceof SyntaxError ? 400 : 500;
+    return sendJson(res, status, {
+      error: status === 400 ? 'Invalid portfolio configuration.' : (error.message || 'Could not save portfolio.'),
+    });
   }
 }
 
@@ -1978,6 +2184,8 @@ const server = http.createServer(async (req, res) => {
     if (urlObj.pathname === '/api/macro') return await handleMacro(req, res);
     if (urlObj.pathname === '/api/portfolio') return await handlePortfolio(req, res);
     if (urlObj.pathname === '/api/portfolio-config') return await handlePortfolioConfig(req, res);
+    if (urlObj.pathname === '/api/auth-config') return await handleAuthConfig(req, res);
+    if (urlObj.pathname === '/api/auth-session') return await handleAuthSession(req, res);
     if (urlObj.pathname === '/api/macro-regime') return await handleMacroRegime(req, res, urlObj);
     if (urlObj.pathname === '/api/health') return sendJson(res, 200, { ok: true });
     return serveStatic(req, res, urlObj);

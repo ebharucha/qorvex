@@ -1949,3 +1949,40 @@ table { border-collapse: collapse; width: 100%; }
   .pf-metric-cell:nth-last-child(-n+2) { border-bottom: none; }
   .pf-hover-tip { display: none !important; }
 }
+
+/* Auth / topbar */
+.topbar { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; flex-wrap:wrap; }
+.topbar-right { display:flex; align-items:center; gap:10px; margin-left:auto; flex-wrap:wrap; justify-content:flex-end; }
+.auth-shell { display:flex; align-items:center; gap:10px; }
+.auth-btn { display:inline-flex; align-items:center; gap:10px; padding:10px 14px; border-radius:12px; border:1px solid rgba(255,255,255,0.12); background:rgba(255,255,255,0.04); color:inherit; cursor:pointer; font:inherit; }
+.auth-btn:hover { background:rgba(255,255,255,0.08); border-color:rgba(255,255,255,0.2); }
+.auth-btn:disabled { opacity:.6; cursor:not-allowed; }
+.auth-btn-primary { display:inline-flex; align-items:center; gap:10px; }
+.auth-user { position:relative; }
+.auth-user-btn { display:inline-flex; align-items:center; gap:10px; padding:6px 10px 6px 6px; border-radius:14px; border:1px solid rgba(255,255,255,0.12); background:rgba(255,255,255,0.04); color:inherit; cursor:pointer; font:inherit; }
+.auth-user-btn:hover { background:rgba(255,255,255,0.08); }
+.auth-avatar { width:32px; height:32px; border-radius:10px; display:inline-flex; align-items:center; justify-content:center; background:linear-gradient(135deg,#2f7d66,#245f86); color:#fff; font-size:12px; font-weight:700; overflow:hidden; flex:0 0 auto; }
+.auth-avatar.has-image img { width:100%; height:100%; object-fit:cover; display:block; }
+.auth-user-meta { display:flex; flex-direction:column; align-items:flex-start; line-height:1.15; min-width:0; }
+.auth-user-name { font-size:13px; font-weight:600; color:inherit; }
+.auth-user-email { font-size:11px; color:rgba(233,239,246,0.62); max-width:220px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.auth-chevron { opacity:.7; }
+.auth-menu { position:absolute; top:calc(100% + 8px); right:0; min-width:240px; padding:10px; border-radius:14px; border:1px solid rgba(255,255,255,0.1); background:#111923; box-shadow:0 18px 50px rgba(0,0,0,0.35); z-index:50; }
+.auth-menu[hidden] { display:none !important; }
+.auth-menu-head { font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:rgba(233,239,246,0.55); margin:4px 6px 6px; }
+.auth-menu-email { font-size:13px; color:rgba(233,239,246,0.85); margin:0 6px 10px; word-break:break-word; }
+.auth-menu-item { width:100%; text-align:left; padding:10px 10px; border-radius:10px; border:0; background:transparent; color:inherit; cursor:pointer; font:inherit; }
+.auth-menu-item:hover { background:rgba(255,255,255,0.06); }
+/* Portfolio auth gate */
+.portfolio-auth-gate { padding:28px; }
+.portfolio-auth-gate-inner { max-width:720px; margin:0 auto; text-align:center; padding:20px 10px; }
+.portfolio-auth-icon { width:56px; height:56px; margin:0 auto 14px; border-radius:16px; display:flex; align-items:center; justify-content:center; background:rgba(79,209,197,0.1); color:#7ee0d6; border:1px solid rgba(79,209,197,0.18); }
+.portfolio-auth-title { margin:8px 0 10px; font-size:28px; line-height:1.2; }
+.portfolio-auth-copy { margin:0 auto; max-width:620px; color:rgba(233,239,246,0.76); line-height:1.7; }
+.portfolio-auth-actions { margin-top:20px; display:flex; flex-direction:column; align-items:center; gap:12px; }
+.portfolio-auth-note { margin:0; font-size:12px; color:rgba(233,239,246,0.58); min-height:1.2em; }
+.pf-entry-status { font-size:12px; color:rgba(233,239,246,0.66); padding:8px 10px; border-radius:999px; background:rgba(255,255,255,0.04); border:1px solid rgba(255,255,255,0.08); white-space:nowrap; }
+.pf-entry-status[data-tone="error"] { color:#ffb3b3; border-color:rgba(255,120,120,0.25); background:rgba(255,120,120,0.08); }
+.pf-entry-status[data-tone="warn"] { color:#ffd79a; border-color:rgba(240,179,90,0.25); background:rgba(240,179,90,0.08); }
+.pf-entry-status[data-tone="ok"] { color:#9be7c3; border-color:rgba(61,214,140,0.25); background:rgba(61,214,140,0.08); }
+@media (max-width: 800px) { .topbar-right { width:100%; justify-content:space-between; margin-left:0; } .auth-user-email { display:none; } .portfolio-auth-title { font-size:24px; } }
