@@ -130,20 +130,22 @@
     setStatus('Loading macro…', 'loading');
 
     try {
-      const [regimeRes, macroRes] = await Promise.allSettled([
-        fetch('/api/macro-regime' + (force ? '?force=1' : ''), { cache: 'no-store' }),
-        fetch('/api/macro', { cache: 'no-store' }),
-      ]);
+      const regimeFetch = window.qorvexMacroRegimeStore
+        ? window.qorvexMacroRegimeStore.fetch({ force })
+        : fetch('/api/macro-regime' + (force ? '?force=1' : ''), { cache: 'no-store' }).then(async (r) => {
+          if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `HTTP ${r.status}`);
+          return r.json();
+        });
+      const macroFetch = fetch('/api/macro', { cache: 'no-store' }).then(async (r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      });
+      const [regimeRes, macroRes] = await Promise.allSettled([regimeFetch, macroFetch]);
 
-      const regimeOk = regimeRes.status === 'fulfilled' && regimeRes.value.ok;
-      const macroOk = macroRes.status === 'fulfilled' && macroRes.value.ok;
-      const state = regimeOk ? await regimeRes.value.json() : null;
-      const macro = macroOk ? await macroRes.value.json() : null;
+      const state = regimeRes.status === 'fulfilled' ? regimeRes.value : null;
+      const macro = macroRes.status === 'fulfilled' ? macroRes.value : null;
       if (!state) {
-        const reason = regimeRes.status === 'rejected'
-          ? regimeRes.reason?.message || String(regimeRes.reason)
-          : (await regimeRes.value.json().catch(() => ({}))).error || `HTTP ${regimeRes.value.status}`;
-        throw new Error(reason);
+        throw regimeRes.reason || new Error('Could not load macro regime state');
       }
 
       document.getElementById('mvVerdict').innerHTML = renderVerdict(state);

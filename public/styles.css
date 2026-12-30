@@ -88,11 +88,13 @@ table { border-collapse: collapse; width: 100%; }
 }
 
 .app {
+  --app-pad-x: 28px;
+  --app-pad-top: 28px;
   position: relative;
   z-index: 1;
   max-width: 1360px;
   margin: 0 auto;
-  padding: 28px 28px 40px;
+  padding: var(--app-pad-top) var(--app-pad-x) 40px;
 }
 
 /* Top bar */
@@ -1178,7 +1180,7 @@ table { border-collapse: collapse; width: 100%; }
   .pf-sector-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 720px) {
-  .app { padding: 18px 16px 28px; }
+  .app { --app-pad-x: 16px; --app-pad-top: 18px; padding: var(--app-pad-top) var(--app-pad-x) 28px; }
   .hero { padding: 22px 18px; }
   .hero h1 { font-size: 28px; }
   .input-row { flex-direction: column; }

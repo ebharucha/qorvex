@@ -9,10 +9,12 @@
   <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/macro-view.css" />
+  <link rel="stylesheet" href="/ticker-bar.css" />
 </head>
 <body>
   <div class="page-bg"></div>
   <div class="app">
+    <div class="sticky-header">
     <header class="topbar">
       <div class="brand">
         <div class="brand-mark" aria-hidden="true">
@@ -57,6 +59,23 @@
         </div>
       </div>
     </header>
+
+    <div class="ticker-bar" aria-label="Global market pulse">
+      <div class="ticker-scroll">
+        <div class="ticker-items" id="tickerItems"></div>
+      </div>
+      <a class="ticker-calendar" id="tickerCalendar"
+        href="https://fred.stlouisfed.org/releases/calendar"
+        target="_blank" rel="noopener noreferrer"
+        title="Key upcoming macro releases: CPI · NFP · FOMC · PCE · GDP (FRED)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <rect x="3" y="5" width="18" height="16" rx="2" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M7 3v4M17 3v4M3 10h18" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+        </svg>
+        <span>CALENDAR</span>
+      </a>
+    </div>
+    </div>
 
     <main>
       <div class="tab-bar" role="tablist" aria-label="Main views">
@@ -472,9 +491,46 @@
     </footer>
   </div>
 
+  <dialog id="tickerDetailModal" class="ticker-detail-modal" aria-labelledby="tickerDetailTitle">
+    <div class="ticker-detail-head">
+      <div>
+        <span class="ticker-detail-kicker">Global ticker · market pulse</span>
+        <div class="ticker-detail-title-row">
+          <h2 id="tickerDetailTitle">—</h2>
+          <span id="tickerDetailSymbol" class="ticker-detail-symbol"></span>
+        </div>
+      </div>
+      <div class="ticker-detail-head-right">
+        <div id="tickerDetailValue" class="ticker-detail-value">--</div>
+        <button type="button" id="tickerDetailClose" class="pf-detail-close" aria-label="Close indicator details">×</button>
+      </div>
+    </div>
+    <div class="ticker-detail-body">
+      <div id="tickerDetailBadges" class="ticker-detail-badges"></div>
+      <div class="ticker-chart-panel">
+        <div class="ticker-chart-top">
+          <span class="ticker-chart-label">Historical trend</span>
+          <div id="tickerRangeToggle" class="ticker-range-toggle" role="group" aria-label="Chart range">
+            <button type="button" class="ticker-range-btn" data-range="30">30D</button>
+            <button type="button" class="ticker-range-btn active" data-range="90">90D</button>
+            <button type="button" class="ticker-range-btn" data-range="365">1Y</button>
+          </div>
+        </div>
+        <div id="tickerChartWrap" class="ticker-chart-wrap"></div>
+      </div>
+      <p id="tickerDetailNote" class="ticker-detail-note"></p>
+      <div class="ticker-detail-foot">
+        <span id="tickerDetailSource"></span>
+        <a id="tickerDetailExternal" href="#" target="_blank" rel="noopener noreferrer">Open external chart ↗</a>
+      </div>
+    </div>
+  </dialog>
+
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
   <script src="/auth.js"></script>
+  <script src="/macro-regime-store.js"></script>
   <script src="/macro-view.js"></script>
+  <script src="/ticker-bar.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>
