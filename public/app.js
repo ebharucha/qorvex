@@ -364,7 +364,7 @@
     stockDetailMeta.textContent = `${fmtPrice(stock.price, stock.currency || 'USD')} · ${fmtPct(stock.change1dPct)} today · ${stock.asOf || '—'}`;
     stockDetailMeta.className = `stock-modal-meta ${colorClass(stock.change1dPct)}`;
     stockDetailChart.href = tradingViewUrl(stock.symbol);
-    stockDetailChart.title = `Open ${stock.symbol} chart in TradingView (20 SMA, 50 SMA, RSI)`;
+    stockDetailChart.title = `Open ${stock.symbol} chart in TradingView (20 SMA, 50 EMA, Volume, RSI)`;
     stockDetailBody.innerHTML = renderStockCard(stock);
     stockDetailModal.showModal();
     stockDetailClose.focus();
@@ -511,7 +511,7 @@
     cryptoDetailMeta.textContent = `${fmtPrice(asset.price, asset.currency || 'USD')} · ${fmtPct(asset.change1dPct)} today · ${asset.asOf || '—'}`;
     cryptoDetailMeta.className = `stock-modal-meta ${colorClass(asset.change1dPct)}`;
     cryptoDetailChart.href = tradingViewUrl(asset.chartSymbol || asset.symbol);
-    cryptoDetailChart.title = `Open ${asset.displaySymbol || asset.symbol} chart in TradingView (20 SMA, 50 SMA, RSI)`;
+    cryptoDetailChart.title = `Open ${asset.displaySymbol || asset.symbol} chart in TradingView (20 SMA, 50 EMA, Volume, RSI)`;
     cryptoDetailBody.innerHTML = renderStockCard(asset, { crypto: true });
     cryptoDetailModal.showModal();
     cryptoDetailClose.focus();
@@ -1796,14 +1796,7 @@
   }
 
   function tradingViewUrl(symbol) {
-    const sym = String(symbol || '').trim().toUpperCase();
-    if (!sym) return '#';
-    const studies = encodeURIComponent(JSON.stringify([
-      { id: 'MASimple@tv-basicstudies', inputs: { length: 20 } },
-      { id: 'MASimple@tv-basicstudies', inputs: { length: 50 } },
-      { id: 'RSI@tv-basicstudies', inputs: { length: 14 } },
-    ]));
-    return `https://www.tradingview.com/widgetembed/?symbol=${encodeURIComponent(sym)}&interval=D&hidesidetoolbar=0&symboledit=1&saveimage=0&toolbarbg=131722&studies=${studies}&theme=dark&style=1&timezone=Etc%2FUTC&withdateranges=1&allow_symbol_change=1&hide_volume=0`;
+    return window.qorvexTradingViewChart?.url(symbol) || '#';
   }
 
   function buildPortfolioDetail(row) {
@@ -1819,7 +1812,7 @@
         : row.data.cashLikePct != null ? `Cash & Treasuries ${fmtNum(row.data.cashLikePct, 1)}%` : 'Uninvested USD';
     const chartSymbol = row.kind === 'share' ? row.data.symbol : row.kind === 'option' ? row.data.symbol : null;
     const chartAction = chartSymbol
-      ? `<a class="pf-chart-btn" href="${esc(tradingViewUrl(chartSymbol))}" target="_blank" rel="noopener noreferrer" title="Open ${esc(chartSymbol)} chart in TradingView (20 SMA, 50 SMA, RSI)">
+      ? `<a class="pf-chart-btn" href="${esc(tradingViewUrl(chartSymbol))}" target="_blank" rel="noopener noreferrer" title="Open ${esc(chartSymbol)} chart in TradingView (20 SMA, 50 EMA, Volume, RSI)">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 19h16M6 16V9m6 7V5m6 11v-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M6 9l6-4 6 4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
           <span>Open chart</span>
         </a>`

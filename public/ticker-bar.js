@@ -15,14 +15,7 @@
   const externalEl = document.getElementById('tickerDetailExternal');
   const closeBtn = document.getElementById('tickerDetailClose');
 
-  const ORDER = ['sp500', 'dfii10', 'dxy', 'vix', 'btc'];
-  const EXTERNAL_LINKS = {
-    sp500: 'https://www.tradingview.com/symbols/SPY/',
-    dfii10: 'https://fred.stlouisfed.org/series/DFII10',
-    dxy: 'https://www.tradingview.com/symbols/DXY/',
-    vix: 'https://www.tradingview.com/symbols/VIX/',
-    btc: 'https://www.tradingview.com/symbols/BTCUSD/',
-  };
+  const ORDER = ['sp500', 'dfii10', 'dxy', 'vix', 'gold', 'btc'];
   const FALLBACK_META = {
     sp500: { label: 'S&P 500', symbol: 'SPY', source: 'Yahoo Finance · SPY', changeUnit: 'pct',
       note: 'Tracks large-cap US equities through SPY, the broadest real-time barometer of risk appetite.' },
@@ -32,6 +25,8 @@
       note: 'The US Dollar Index measures the dollar against major peers and is a direct gauge of global dollar liquidity.' },
     vix: { label: 'Volatility', symbol: '^VIX', source: 'Yahoo Finance · ^VIX', changeUnit: 'pct',
       note: 'The CBOE Volatility Index prices 30-day implied volatility on S&P 500 options, serving as the market’s forward stress gauge.' },
+    gold: { label: 'Gold', symbol: 'GC=F', source: 'Yahoo Finance · GC=F', changeUnit: 'pct',
+      note: 'Gold futures track bullion prices, a safe-haven and inflation hedge sensitive to real yields, dollar liquidity and risk-off demand.' },
     btc: { label: 'Bitcoin', symbol: 'BTC-USD', source: 'Yahoo Finance · BTC-USD', changeUnit: 'pct',
       note: 'Bitcoin is a high-beta liquidity and risk-sentiment asset that often leads turns in global risk appetite.' },
   };
@@ -63,6 +58,7 @@
       if (Math.abs(value) >= 1e6) return `$${(value / 1e6).toFixed(2)}M`;
       return `$${(value / 1e3).toFixed(1)}k`;
     }
+    if (item.id === 'gold') return `$${Math.round(value).toLocaleString('en-US')}`;
     if (item.changeUnit === 'bps' || item.id === 'dfii10') return `${value.toFixed(2)}%`;
     return value.toFixed(2);
   }
@@ -82,7 +78,7 @@
       </div>
       ${ORDER.map((id) => `
         <div class="ticker-pill" aria-label="Market data loading">
-          <span class="ticker-label">${esc({ sp500: 'S&P 500', dfii10: '10Y Real Yield', dxy: 'US Dollar', vix: 'Volatility', btc: 'Bitcoin' }[id])}</span>
+          <span class="ticker-label">${esc({ sp500: 'S&P 500', dfii10: '10Y Real Yield', dxy: 'US Dollar', vix: 'Volatility', gold: 'Gold', btc: 'Bitcoin' }[id])}</span>
           <span class="ticker-value muted">--</span>
           <span class="ticker-delta muted">--</span>
         </div>`).join('')}`;
@@ -138,6 +134,7 @@
         dfii10: fallbackItem('dfii10', dfii10?.display, dfii10?.sparkline, dfii10?.change30d, dfii10?.change90d, regimeNote),
         dxy: fallbackItem('dxy', signals.dxy?.display, signals.dxy?.sparkline, signals.dxy?.change30d, signals.dxy?.change90d, regimeNote),
         vix: fallbackItem('vix', signals.vix?.display, signals.vix?.sparkline, signals.vix?.change30d, signals.vix?.change90d, regimeNote),
+        gold: fallbackItem('gold', null, [], null, null, regimeNote),
         btc: fallbackItem('btc', null, [], null, null, regimeNote),
       },
     };
@@ -290,7 +287,7 @@
     noteEl.textContent = item.tooltip || '';
     const mode = ticker.legacy ? 'Cached macro state' : (ticker.dataMode === 'live' ? 'Live data' : 'Mock fallback');
     sourceEl.textContent = `${item.source || ''} · ${mode} · As of ${ticker.asOf || '—'}`;
-    externalEl.href = EXTERNAL_LINKS[id] || '#';
+    externalEl.href = window.qorvexTradingViewChart?.tickerUrl(id) || '#';
 
     const entries = [
       ['1D', item.change1d, 1], ['30D', item.change30d, 30],

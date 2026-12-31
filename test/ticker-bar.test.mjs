@@ -14,8 +14,8 @@ test('ticker bar derives all 6 items from cached series with 1d/30d/90d/1y chang
   const bar = buildTickerBar(data, state);
 
   assert.equal(bar.regime.display, `Q${state.regime.quadrant} · Goldilocks (${state.regime.confidenceScore})`);
-  assert.equal(Object.keys(bar.items).length, 5);
-  assert.deepEqual(Object.keys(TICKER_META), ['sp500', 'dfii10', 'dxy', 'vix', 'btc']);
+  assert.equal(Object.keys(bar.items).length, 6);
+  assert.deepEqual(Object.keys(TICKER_META), ['sp500', 'dfii10', 'dxy', 'vix', 'gold', 'btc']);
 
   for (const id of Object.keys(TICKER_META)) {
     const item = bar.items[id];
@@ -26,6 +26,7 @@ test('ticker bar derives all 6 items from cached series with 1d/30d/90d/1y chang
     assert.ok(item.tooltip.length > 80, `${id} tooltip`);
   }
 
+  assert.equal(bar.items.gold.display, '$3,586');
   assert.equal(bar.items.btc.display, '$94.1k');
   assert.equal(bar.items.dfii10.changeUnit, 'bps');
   assert.match(bar.items.dfii10.change1d.display, /bps$/);
@@ -37,6 +38,7 @@ test('per-ticker failure degrades to -- without breaking other pills or regime',
   const broken = {
     ...data,
     btc: { series: [], dataMode: 'unavailable', error: 'BTC-USD failed' },
+    gold: { series: [], dataMode: 'unavailable', error: 'GC=F failed' },
     tactical: { ...data.tactical, series: { ...data.tactical.series, vix: [] } },
   };
   const bar = buildTickerBar(broken, state);
@@ -45,6 +47,8 @@ test('per-ticker failure degrades to -- without breaking other pills or regime',
   assert.equal(bar.items.btc.display, '--');
   assert.equal(bar.items.btc.change1d.display, '--');
   assert.deepEqual(bar.items.btc.history, []);
+  assert.equal(bar.items.gold.available, false);
+  assert.equal(bar.items.gold.display, '--');
   assert.equal(bar.items.vix.available, false);
   assert.equal(bar.items.vix.display, '--');
   assert.equal(bar.items.sp500.available, true);
@@ -65,6 +69,7 @@ test('1-day delta compares the last two observations and 30d/90d use calendar lo
     series: { dfii10: rows.map((r) => ({ date: r.date, value: r.value / 100 })) },
     tactical: { series: { spy: rows, dxy: rows, vix: rows } },
     btc: { series: rows.map((r) => ({ date: r.date, value: r.value * 1000 })) },
+    gold: { series: rows.map((r) => ({ date: r.date, value: r.value * 20 })) },
   };
   const state = { regime: { quadrant: 3, name: 'Stagflationary Drift', tone: 'bad', confidenceScore: 60 } };
   const bar = buildTickerBar(data, state);
@@ -76,6 +81,7 @@ test('1-day delta compares the last two observations and 30d/90d use calendar lo
   assert.equal(bar.items.sp500.change1d.direction, 'up');
   assert.equal(bar.items.dfii10.display, '1.12%');
   assert.equal(bar.items.dfii10.change1d.display, '+2 bps');
+  assert.equal(bar.items.gold.display, '$2,240');
   assert.equal(bar.items.btc.display, '$112.0k');
   assert.match(bar.items.btc.tooltip, /Stagflationary Drift/);
 });
