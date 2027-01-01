@@ -2,7 +2,7 @@ import http from 'http';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { fetchChart, fetchQuoteSummary, fetchNews, sleep } from './lib/yahoo.mjs';
+import { fetchChart, fetchQuoteSummary, fetchNews, fetchOptionChain, selectOptionQuote, sleep } from './lib/yahoo.mjs';
 import { analyzeSymbol } from './lib/analyze.mjs';
 import { analyzeMacro } from './lib/macro.mjs';
 import { classifyExposure, isCashLike, isFixedIncome, isLeveraged, rateContextFor } from './lib/instrument.mjs';
@@ -15,6 +15,14 @@ import {
   cryptoNewsQuery,
   isStablecoin,
 } from './lib/crypto.mjs';
+import {
+  parseForexSymbols,
+  buildForexProfile,
+  forexDisplaySymbol,
+  parseCommoditySymbols,
+  buildCommodityProfile,
+  commodityDisplaySymbol,
+} from './lib/markets.mjs';
 import { loadDotEnv } from './lib/env.mjs';
 import { getMacroRegimeState } from './lib/macro-regime/index.mjs';
 
@@ -787,6 +795,215 @@ async function handleCrypto(req, res, urlObj) {
   });
 }
 
+
+function humanMarketRegime(regime) { return String(regime || 'unclassified').replace(/_/g, ' '); }
+
+function buildMarketRelativeContext(analysis, benchmark, label = 'benchmark') {
+  if (!benchmark || analysis.symbol === benchmark.symbol) return null;
+  const a = analysis.metrics?.returns || {};
+  const b = benchmark.metrics?.returns || {};
+  const rel = (k) => (a[k] != null && b[k] != null) ? round(a[k] - b[k]) : null;
+  const relReturns = { w1: rel('w1'), m1: rel('m1'), m3: rel('m3'), m6: rel('m6'), y1: rel('y1') };
+  const volDiff = (analysis.metrics?.annualizedVolPct != null && benchmark.metrics?.annualizedVolPct != null) ? round(analysis.metrics.annualizedVolPct - benchmark.metrics.annualizedVolPct) : null;
+  const ddDiff = (analysis.metrics?.currentDrawdownPct != null && benchmark.metrics?.currentDrawdownPct != null) ? round(analysis.metrics.currentDrawdownPct - benchmark.metrics.currentDrawdownPct) : null;
+  const notes = [];
+  if (relReturns.m3 != null) {
+    if (relReturns.m3 > 2) notes.push(`Outperforming ${label} over 3M by ${relReturns.m3} pp.`);
+    else if (relReturns.m3 < -2) notes.push(`Underperforming ${label} over 3M by ${Math.abs(relReturns.m3)} pp.`);
+    else notes.push(`Performing roughly in line with ${label} over 3M (${relReturns.m3} pp).`);
+  }
+  if (volDiff != null) notes.push(`${volDiff > 0 ? 'Higher' : 'Lower'} realized volatility than ${label} (${volDiff > 0 ? '+' : ''}${volDiff} pp annualized).`);
+  if (ddDiff != null) {
+    if (ddDiff < -5) notes.push(`Deeper drawdown than ${label} (${ddDiff} pp difference).`);
+    else if (ddDiff > 5) notes.push(`Shallower drawdown than ${label} (+${ddDiff} pp), indicating relative resilience.`);
+  }
+  return { benchmark: benchmark.symbol, benchmarkName: benchmark.name || label, relativeReturns: relReturns, volatilityDiffPp: volDiff, drawdownDiffPp: ddDiff, notes };
+}
+
+function buildMarketNarrative(analysis, benchmark, macro, kind) {
+  const m = analysis.metrics || {};
+  const r = m.returns || {};
+  const p = analysis.instrument || {};
+  const isFx = kind === 'forex';
+  const name = p.name || analysis.displaySymbol || analysis.symbol;
+  const insights = [];
+  const risks = [];
+  const opportunities = [];
+  const whatToWatch = [];
+  insights.push(`${name} is in a ${humanMarketRegime(analysis.trend?.regime)} trend; 1M ${fmtPctText(r.m1)}, 3M ${fmtPctText(r.m3)}, annualized volatility ${m.annualizedVolPct != null ? round(m.annualizedVolPct, 1) + '%' : 'n/a'}.`);
+  if (m.rsi14 != null) insights.push(`RSI(14) is ${round(m.rsi14, 1)}${m.rsi14 > 70 ? ' (stretched / overbought risk)' : m.rsi14 < 30 ? ' (washed out / oversold bounce risk)' : ''}.`);
+  if (analysis.relative?.relativeReturns?.m3 != null && benchmark) insights.push(`Relative to ${benchmark.displaySymbol || benchmark.name || benchmark.symbol} over 3M: ${fmtPp(analysis.relative.relativeReturns.m3)} (1M ${fmtPp(analysis.relative.relativeReturns.m1)}).`);
+  if (m.maxDrawdownPct != null) insights.push(`1Y max drawdown is ${round(m.maxDrawdownPct)}% (current ${m.currentDrawdownPct != null ? round(m.currentDrawdownPct) + '%' : 'n/a'}), framing downside risk.`);
+  if (macro?.regime?.summary) insights.push(`Macro backdrop (context only): ${macro.regime.summary}`);
+  for (const d of (p.riskDrivers || []).slice(0, 4)) risks.push(d);
+  if ((m.annualizedVolPct ?? 0) > (isFx ? 12 : 35)) risks.push(`Elevated realized volatility (${round(m.annualizedVolPct, 1)}%) increases whipsaw risk.`);
+  if ((m.currentDrawdownPct ?? 0) < -12) risks.push(`Currently ${round(m.currentDrawdownPct)}% below the recent peak; confirmation is needed before assuming mean reversion.`);
+  if (isFx) risks.push('Central-bank surprises, intervention headlines, or data shocks can gap FX quickly.'); else risks.push('Inventories, geopolitics, weather, or supply disruptions can gap commodities quickly.');
+  if ((analysis.trend?.regime || '').includes('uptrend') && (r.m1 ?? 0) < 0 && m.rsi14 != null && m.rsi14 < 45) opportunities.push(`Pullback within an uptrend (1M ${fmtPctText(r.m1)}, RSI ${round(m.rsi14,1)}): better risk/reward if support holds.`);
+  if ((analysis.relative?.relativeReturns?.m3 ?? 0) > 2) opportunities.push('Positive relative strength versus benchmark suggests a supportive tailwind.');
+  if (!opportunities.length) opportunities.push('No clear constructive setup from heuristics; wait for confirmation at support/resistance or a catalyst.');
+  if (analysis.levels?.supports?.[0]) whatToWatch.push(`Support near ${analysis.levels.supports[0]}; break below weakens structure.`);
+  if (analysis.levels?.resistances?.[0]) whatToWatch.push(`Resistance near ${analysis.levels.resistances[0]}; break above strengthens momentum case.`);
+  if (isFx) { whatToWatch.push('Central-bank decisions, CPI/jobs data, and rate differentials for both legs.'); whatToWatch.push('Risk sentiment and USD funding conditions; watch safe-haven flows.'); }
+  else { whatToWatch.push('USD, real yields, and global growth/PMI data.'); whatToWatch.push('Asset-specific drivers: inventories/OPEC/geopolitics (oil), China/mine supply (copper), real rates/central-bank buying (gold), solar/industry (silver).'); }
+  if (macro?.regime?.riskScore != null) whatToWatch.push(`Macro risk score ${macro.regime.riskScore}/100 (${macro.regime.label || 'regime'}) is a backdrop input; use price structure and catalysts for timing.`);
+  return { insights, risks, opportunities, whatToWatch };
+}
+
+function buildMarketDeepDive(analysis, benchmark, macro, kind) {
+  const m = analysis.metrics || {};
+  const r = m.returns || {};
+  const p = analysis.instrument || {};
+  const isFx = kind === 'forex';
+  const name = p.name || analysis.displaySymbol || analysis.symbol;
+  const supports = analysis.levels?.supports || [];
+  const resistances = analysis.levels?.resistances || [];
+  const items = [];
+  items.push({ type: 'instrument', title: `${p.category || (isFx ? 'FX' : 'Commodity')} profile`, text: p.thesis || name });
+  for (const implication of (p.rateContext?.implications || []).slice(0, 3)) items.push({ type: 'macro', title: 'Rates / macro transmission', text: implication });
+  if (macro?.regime?.summary) {
+    items.push({
+      type: 'macro',
+      title: 'Macro backdrop (not a trade signal)',
+      text: `${macro.regime.summary}${macro.regime.drivers?.length ? ` Key drivers: ${macro.regime.drivers.slice(0, 3).join('; ')}.` : ''}`,
+    });
+  }
+  if (benchmark && analysis.relative) {
+    const label = benchmark.displaySymbol || benchmark.name || benchmark.symbol;
+    const rel3 = analysis.relative.relativeReturns?.m3;
+    items.push({ type: 'insight', title: `Benchmark context (${label})`, text: `${label} is ${fmtPriceText(benchmark.price)} in a ${humanMarketRegime(benchmark.trend?.regime)} trend. ${rel3 != null ? `${analysis.displaySymbol || analysis.symbol} is ${fmtPp(rel3)} vs ${label} over 3M.` : ''} ${(analysis.relative.notes || []).slice(0,2).join(' ')}` });
+  }
+  const news = analysis.news || [];
+  if (news.length) items.push({ type: 'news', title: 'Recent headline flow (context only)', text: news.slice(0,3).map(n => `"${n.title}"${n.publisher ? ` (${n.publisher})` : ''}`).join(' ') });
+  const price = analysis.price; const atr = m.atr14; const scenarios = [];
+  if (price && atr) {
+    scenarios.push({ name: 'Base (range / continuation)', range: `${fmtPriceText(price - atr * 2)} – ${fmtPriceText(price + atr * 2)}`, condition: isFx ? 'Rate differentials and risk sentiment stay stable; no major central-bank surprise.' : 'No major supply/demand shock; macro backdrop unchanged.' });
+    scenarios.push({ name: 'Bull (momentum / tailwind)', range: `${fmtPriceText(price + atr * 2)} – ${fmtPriceText(price + atr * 5)}`, condition: isFx ? 'Supportive rate/macro surprise and breakout above resistance.' : 'Supply disruption or stronger demand plus breakout above resistance.' });
+    scenarios.push({ name: 'Bear (reversal / shock)', range: `${fmtPriceText(price - atr * 5)} – ${fmtPriceText(price - atr * 2)}`, condition: isFx ? 'Adverse rate surprise / USD shock and loss of support.' : 'Demand slowdown, USD/rates headwind, or supply normalization with support break.' });
+  }
+  const invalidation = [];
+  if (supports[0]) invalidation.push(`A decisive break below support near ${fmtPriceText(supports[0])} would weaken the setup.`);
+  if (m.sma200) invalidation.push(`Sustained trading ${price > m.sma200 ? 'back below' : 'above'} the 200-day SMA (${fmtPriceText(m.sma200)}) would change the long-term trend read.`);
+  if (isFx) invalidation.push('A central-bank surprise or sharp shift in rate expectations can invalidate technical structure quickly.');
+  else invalidation.push('A major supply/demand or geopolitical shock can invalidate technical levels.');
+  const keyQuestions = isFx
+    ? ['Which central bank is more hawkish, and is that priced in?', 'Are rate differentials moving with the trend?', 'Is the move USD-driven or local-leg driven?', 'What upcoming CPI/jobs/central-bank events could reprice it?', 'Is positioning crowded (squeeze risk)?']
+    : ['Is the move supply-driven, demand-driven, or financial (USD/rates)?', 'What do inventories/seasonality or supply constraints suggest?', 'Is USD/real-yield direction a headwind or tailwind?', 'How large is drawdown versus a normal cycle move?', 'What catalyst could change the balance next?'];
+  const summary = `${name} is at ${fmtPriceText(price)} (${fmtPctText(analysis.change1dPct)} today) in a ${humanMarketRegime(analysis.trend?.regime)} trend. 1M ${fmtPctText(r.m1)}, 3M ${fmtPctText(r.m3)}, annualized volatility ${m.annualizedVolPct != null ? round(m.annualizedVolPct, 1) + '%' : 'n/a'}, max 1Y drawdown ${m.maxDrawdownPct != null ? round(m.maxDrawdownPct) + '%' : 'n/a'}${analysis.relative?.relativeReturns?.m3 != null ? `, and ${fmtPp(analysis.relative.relativeReturns.m3)} vs benchmark over 3M` : ''}. ${p.role || ''}`;
+  return { summary, items, scenarios, scenarioLabel: 'Scenario map (heuristic, ATR-based)', keyLevels: { supports, resistances }, invalidation, keyQuestions };
+}
+
+function buildMarketPortfolioView(analyses, benchmark, kind) {
+  if (!analyses.length) return null;
+  const avg = arr => arr.length ? arr.reduce((a,b)=>a+b,0)/arr.length : null;
+  const scores = analyses.map(a => a.signal?.score).filter(n => n != null);
+  const vols = analyses.map(a => a.metrics?.annualizedVolPct).filter(n => n != null);
+  const m1s = analyses.map(a => a.metrics?.returns?.m1).filter(n => n != null);
+  const m3s = analyses.map(a => a.metrics?.returns?.m3).filter(n => n != null);
+  const dd = analyses.map(a => a.metrics?.currentDrawdownPct).filter(n => n != null);
+  const up = analyses.filter(a => (a.trend?.regime || '').includes('uptrend')).length;
+  const down = analyses.filter(a => (a.trend?.regime || '').includes('downtrend')).length;
+  const catCounts = {};
+  for (const a of analyses) { const cat = a.instrument?.category || (kind === 'forex' ? 'FX' : 'Commodity'); catCounts[cat] = (catCounts[cat] || 0) + 1; }
+  const buckets = Object.entries(catCounts).sort((a,b)=>b[1]-a[1]).map(([sector,count])=>({sector,count,pct: round((count/analyses.length)*100)}));
+  const warnings = [];
+  if (analyses.length <= 2) warnings.push('Very small list (<=2 assets) — idiosyncratic risk dominates.');
+  const avgVol = avg(vols);
+  if (avgVol != null && avgVol > (kind === 'forex' ? 15 : 45)) warnings.push(`High average realized volatility (${round(avgVol)}%). Size positions accordingly.`);
+  const benchmarkNote = benchmark ? `Benchmark context: ${benchmark.displaySymbol || benchmark.symbol} 1M ${round(benchmark.metrics?.returns?.m1)}%, 3M ${round(benchmark.metrics?.returns?.m3)}%, trend ${humanMarketRegime(benchmark.trend?.regime)}.` : 'Benchmark context unavailable.';
+  return { count: analyses.length, averageSignalScore: round(avg(scores)), averageAnnualizedVolPct: round(avg(vols)), average1MReturnPct: round(avg(m1s)), average3MReturnPct: round(avg(m3s)), averageCurrentDrawdownPct: round(avg(dd)), trendBreadth: { uptrend: up, downtrend: down, mixed: analyses.length - up - down }, sectorExposure: buckets, concentrationWarnings: warnings, notes: ['Equal-weight summary of the symbols you entered (not your actual position sizes).', benchmarkNote, kind === 'forex' ? 'FX has no equity fundamentals; signals are price/risk/macro heuristics only.' : 'Commodities have no equity fundamentals; signals are price/risk/macro heuristics only.'] };
+}
+
+async function handleForex(req, res, urlObj) {
+  let inputSymbols = [];
+  if (req.method === 'GET') inputSymbols = urlObj.searchParams.get('symbols');
+  else if (req.method === 'POST') {
+    const body = await readBody(req);
+    try { inputSymbols = (body ? JSON.parse(body) : {}).symbols; } catch { return sendJson(res, 400, { error: 'Invalid JSON body. Expected {"symbols":["EURUSD=X","USDJPY=X"]}.' }); }
+  } else return sendJson(res, 405, { error: 'Method not allowed' });
+
+  const symbols = parseForexSymbols(inputSymbols);
+  if (symbols.length === 0) return sendJson(res, 400, { error: 'No valid FX symbols. Use G10 Yahoo FX tickers like EURUSD=X, USDJPY=X (or shorthand EURUSD).' });
+
+  let benchmark = null; let macro = null;
+  const [benchRes, macroRes] = await Promise.allSettled([
+    (async () => {
+      const [{ bars, meta }, news] = await Promise.all([fetchChart('DX-Y.NYB', '1y', '1d'), fetchNews('US dollar index DXY', 4)]);
+      const a = analyzeSymbol({ symbol: 'DX-Y.NYB', bars, meta, summary: null, news });
+      const p = buildForexProfile('DX-Y.NYB', meta);
+      a.name = p.name; a.displaySymbol = p.displaySymbol; a.chartSymbol = p.chartSymbol; a.instrument = { ...p, rateContext: rateContextFor(p, macro) }; a.fundamentals = null; return a;
+    })(),
+    getMacroData(),
+  ]);
+  if (benchRes.status === 'fulfilled') benchmark = benchRes.value;
+  if (macroRes.status === 'fulfilled') macro = macroRes.value;
+
+  const results = [];
+  for (const symbol of symbols) {
+    try {
+      const isBench = symbol === 'DX-Y.NYB';
+      const profile = buildForexProfile(symbol);
+      const [chart, news] = isBench && benchmark ? [{ bars: [], meta: null }, benchmark.news || []] : await Promise.all([fetchChart(symbol, '1y', '1d'), fetchNews(profile.newsQuery, 6)]);
+      const analysis = isBench && benchmark ? benchmark : analyzeSymbol({ symbol, bars: chart.bars, meta: chart.meta, summary: null, macro, news });
+      const p = buildForexProfile(symbol, chart.meta);
+      analysis.name = p.name; analysis.displaySymbol = p.displaySymbol; analysis.chartSymbol = p.chartSymbol; analysis.instrument = { ...p, rateContext: rateContextFor(p, macro) }; analysis.fundamentals = null;
+      analysis.relative = buildMarketRelativeContext(analysis, benchmark, 'DXY');
+      analysis.narrative = buildMarketNarrative(analysis, benchmark, macro, 'forex');
+      analysis.deepDive = buildMarketDeepDive(analysis, benchmark, macro, 'forex');
+      results.push({ ok: true, ...analysis });
+    } catch (e) { results.push({ ok: false, symbol, error: e.message || String(e) }); }
+    if (symbols.length > 1) await sleep(120);
+  }
+  const portfolio = buildMarketPortfolioView(results.filter(r => r.ok), benchmark, 'forex');
+  sendJson(res, 200, { asOf: new Date().toISOString(), symbols, benchmark: 'DX-Y.NYB', marketContext: benchmark ? { symbol: benchmark.symbol, name: benchmark.name, price: benchmark.price, change1dPct: benchmark.change1dPct, returns: benchmark.metrics.returns, trend: benchmark.trend.regime, annualizedVolPct: benchmark.metrics.annualizedVolPct, currentDrawdownPct: benchmark.metrics.currentDrawdownPct } : null, macroContext: macro ? { regime: macro.regime, rates: (macro.signals || []).filter(s => /yield|T-bill|Curve/i.test(s.name || '')), credit: (macro.signals || []).find(s => /Credit vs duration/i.test(s.name || '')) || null } : null, portfolio, results, disclaimer: 'FX analysis is informational and based on public price data and heuristics. It is not investment advice. Data may be delayed or incomplete.' });
+}
+
+async function handleCommodities(req, res, urlObj) {
+  let inputSymbols = [];
+  if (req.method === 'GET') inputSymbols = urlObj.searchParams.get('symbols');
+  else if (req.method === 'POST') {
+    const body = await readBody(req);
+    try { inputSymbols = (body ? JSON.parse(body) : {}).symbols; } catch { return sendJson(res, 400, { error: 'Invalid JSON body. Expected {"symbols":["CL=F","GC=F","HG=F","SI=F"]}.' }); }
+  } else return sendJson(res, 405, { error: 'Method not allowed' });
+
+  const symbols = parseCommoditySymbols(inputSymbols);
+  if (symbols.length === 0) return sendJson(res, 400, { error: 'No valid commodity symbols. Use tickers like CL=F, HG=F, GC=F, SI=F (or names like oil, copper, gold, silver).' });
+
+  // benchmark: gold for metals context, else WTI
+  const benchSymbol = symbols.includes('GC=F') ? 'GC=F' : 'CL=F';
+  let benchmark = null; let macro = null;
+  const [benchRes, macroRes] = await Promise.allSettled([
+    (async () => {
+      const p = buildCommodityProfile(benchSymbol);
+      const [{ bars, meta }, news] = await Promise.all([fetchChart(benchSymbol, '1y', '1d'), fetchNews(p.newsQuery, 4)]);
+      const a = analyzeSymbol({ symbol: benchSymbol, bars, meta, summary: null, news });
+      a.name = p.name; a.displaySymbol = p.displaySymbol; a.chartSymbol = p.chartSymbol; a.instrument = { ...p, rateContext: rateContextFor(p, macro) }; a.fundamentals = null; return a;
+    })(),
+    getMacroData(),
+  ]);
+  if (benchRes.status === 'fulfilled') benchmark = benchRes.value;
+  if (macroRes.status === 'fulfilled') macro = macroRes.value;
+
+  const results = [];
+  for (const symbol of symbols) {
+    try {
+      const isBench = symbol === benchSymbol && benchmark;
+      const profile = buildCommodityProfile(symbol);
+      const [chart, news] = isBench ? [{ bars: [], meta: null }, benchmark.news || []] : await Promise.all([fetchChart(symbol, '1y', '1d'), fetchNews(profile.newsQuery, 6)]);
+      const analysis = isBench ? benchmark : analyzeSymbol({ symbol, bars: chart.bars, meta: chart.meta, summary: null, macro, news });
+      const p = buildCommodityProfile(symbol, chart.meta);
+      analysis.name = p.name; analysis.displaySymbol = p.displaySymbol; analysis.chartSymbol = p.chartSymbol; analysis.instrument = { ...p, rateContext: rateContextFor(p, macro) }; analysis.fundamentals = null;
+      analysis.relative = buildMarketRelativeContext(analysis, benchmark, benchmark?.displaySymbol || benchSymbol);
+      analysis.narrative = buildMarketNarrative(analysis, benchmark, macro, 'commodity');
+      analysis.deepDive = buildMarketDeepDive(analysis, benchmark, macro, 'commodity');
+      results.push({ ok: true, ...analysis });
+    } catch (e) { results.push({ ok: false, symbol, error: e.message || String(e) }); }
+    if (symbols.length > 1) await sleep(120);
+  }
+  const portfolio = buildMarketPortfolioView(results.filter(r => r.ok), benchmark, 'commodity');
+  sendJson(res, 200, { asOf: new Date().toISOString(), symbols, benchmark: benchSymbol, marketContext: benchmark ? { symbol: benchmark.symbol, name: benchmark.name, price: benchmark.price, change1dPct: benchmark.change1dPct, returns: benchmark.metrics.returns, trend: benchmark.trend.regime, annualizedVolPct: benchmark.metrics.annualizedVolPct, currentDrawdownPct: benchmark.metrics.currentDrawdownPct } : null, macroContext: macro ? { regime: macro.regime, rates: (macro.signals || []).filter(s => /yield|T-bill|Curve/i.test(s.name || '')), credit: (macro.signals || []).find(s => /Credit vs duration/i.test(s.name || '')) || null } : null, portfolio, results, disclaimer: 'Commodity analysis is informational and based on public price data and heuristics. It is not investment advice. Data may be delayed or incomplete.' });
+}
+
 function buildRelativeContext(analysis, spy) {
   if (!spy) return null;
   const a = analysis.metrics?.returns || {};
@@ -851,7 +1068,11 @@ function buildDeepDive(analysis, spy, macro = null) {
     items.push({ type: 'macro', title: 'Rates / macro transmission', text: implication });
   }
   if (macro?.regime?.summary) {
-    items.push({ type: 'macro', title: 'Current regime', text: macro.regime.summary });
+    items.push({
+      type: 'macro',
+      title: 'Macro backdrop (not a trade signal)',
+      text: `${macro.regime.summary}${macro.regime.drivers?.length ? ` Key drivers: ${macro.regime.drivers.slice(0, 3).join('; ')}.` : ''}`,
+    });
   }
 
   // 3) Headlines as noisy context, never as a standalone signal
@@ -1596,13 +1817,66 @@ async function handlePortfolio(req, res) {
     })
     .filter(Boolean);
 
-  const optionRows = optionInputs.map(o => {
-    const a = analysisBySymbol.get(o.symbol);
-    const view = buildOptionView(a?.ok ? a : null, o);
-    const label = optionLabel({ ...o, right: o.right, direction: o.direction, contracts: o.contracts });
+  // Fetch live option quotes from Yahoo (best-effort). Cache by symbol+expiry.
+  const optionQuoteCache = new Map();
+  async function getOptionQuote(o) {
+    const sym = String(o?.symbol || '').trim().toUpperCase();
+    if (!sym) return { quote: null, quoteError: 'Missing option symbol.' };
+    const expiry = normalizeExpiry(o?.expiry);
+    const key = `${sym}|${expiry || 'nearest'}`;
+    if (!optionQuoteCache.has(key)) {
+      optionQuoteCache.set(key, (async () => {
+        try {
+          const chain = await fetchOptionChain(sym, expiry);
+          return { ok: true, chain };
+        } catch (e) {
+          return { ok: false, error: e?.message || String(e) };
+        }
+      })());
+    }
+    const res = await optionQuoteCache.get(key);
+    if (!res.ok) return { quote: null, quoteError: res.error, chain: null };
+    const quote = selectOptionQuote(res.chain, { right: o.right, strike: o.strike, expiry });
     return {
+      quote,
+      quoteError: null,
+      chain: res.chain,
+      requestedExpiry: expiry,
+      requestedExpiryMatched: res.chain.requestedExpiryMatched !== false,
+      availableExpiries: res.chain.expirationDates || [],
+    };
+  }
+
+  const optionRows = [];
+  for (const o of optionInputs) {
+    const a = analysisBySymbol.get(o.symbol);
+    const quoteResult = await getOptionQuote(o);
+    const view = buildOptionView(a?.ok ? a : null, o, new Date(), quoteResult.quote);
+    const label = optionLabel({ ...o, right: o.right, direction: o.direction, contracts: o.contracts });
+
+    // Add transparent quote-matching notes
+    const caveats = Array.isArray(view.caveats) ? [...view.caveats] : [];
+    if (quoteResult.quoteError) {
+      caveats.push(`Yahoo option quote unavailable (${quoteResult.quoteError}). Fell back to model estimate when needed.`);
+    } else if (quoteResult.requestedExpiry && quoteResult.requestedExpiryMatched === false) {
+      caveats.push(`Requested expiry ${quoteResult.requestedExpiry} was not available on Yahoo for ${o.symbol}; no market quote matched.`);
+    } else if (!quoteResult.quote && (quoteResult.chain?.all?.length || 0) > 0) {
+      caveats.push(`No matching Yahoo quote found for ${o.symbol} ${o.strike}${String(o.right || '').toUpperCase().startsWith('P') ? 'P' : 'C'} ${normalizeExpiry(o.expiry) || ''}.`.trim());
+    }
+    if (quoteResult.quote?.quoteAgeNote) caveats.push(quoteResult.quote.quoteAgeNote);
+
+    optionRows.push({
       kind: 'option',
       ...view,
+      caveats,
+      quoteLookup: {
+        source: 'Yahoo Finance option chain (unofficial)',
+        requestedExpiry: quoteResult.requestedExpiry || null,
+        matched: !!quoteResult.quote,
+        expiryAvailable: quoteResult.requestedExpiryMatched !== false,
+        availableExpiriesSample: (quoteResult.availableExpiries || []).slice(0, 8),
+        error: quoteResult.quoteError || null,
+      },
       label,
       input: o.input || null,
       instrument: a?.ok ? a.instrument : null,
@@ -1615,8 +1889,10 @@ async function handlePortfolio(req, res) {
         regime: a.trend?.regime || null,
       } : null,
       error: a?.ok ? view.error || null : a?.error || 'Underlying analysis failed.',
-    };
-  });
+    });
+
+    if (optionInputs.length > 1) await sleep(60);
+  }
 
   const enriched = computePortfolioWeights(ok, optionRows, legacyCashPct, cashUsd);
   const enrichedOptions = enriched.options;
@@ -1652,7 +1928,7 @@ async function handlePortfolio(req, res) {
       ...fetchErrors,
       ...optionRows.filter(o => o.error).map(o => ({ symbol: o.symbol, option: o.label, error: o.error })),
     ],
-    disclaimer: 'This app provides informational analysis based on public market data and heuristics. It is not investment advice, not a recommendation, and not a substitute for your own research. "Recommendations" are rule-based suggestions to help you frame decisions; option values use a Black-Scholes approximation with realized volatility because no live options chain is available.',
+    disclaimer: 'This app provides informational analysis based on public market data and heuristics. It is not investment advice, not a recommendation, and not a substitute for your own research. "Recommendations" are rule-based suggestions to help you frame decisions; option premiums prefer Yahoo Finance option-chain quotes (mid/last, unofficial) when a matching contract is found, and fall back to a Black-Scholes estimate (realized-vol proxy) when no quote is available.',
   });
 }
 
@@ -2181,6 +2457,8 @@ const server = http.createServer(async (req, res) => {
   try {
     if (urlObj.pathname === '/api/analyze') return await handleAnalyze(req, res, urlObj);
     if (urlObj.pathname === '/api/crypto') return await handleCrypto(req, res, urlObj);
+    if (urlObj.pathname === '/api/forex') return await handleForex(req, res, urlObj);
+    if (urlObj.pathname === '/api/commodities') return await handleCommodities(req, res, urlObj);
     if (urlObj.pathname === '/api/macro') return await handleMacro(req, res);
     if (urlObj.pathname === '/api/portfolio') return await handlePortfolio(req, res);
     if (urlObj.pathname === '/api/portfolio-config') return await handlePortfolioConfig(req, res);

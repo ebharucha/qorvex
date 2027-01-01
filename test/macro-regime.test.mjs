@@ -215,8 +215,10 @@ test('4-hour cache is respected and force bypasses it', async () => {
   assert.equal(MACRO_REGIME_CACHE_MS, 4 * 60 * 60 * 1000);
   const first = await getMacroRegimeState();
   assert.equal(first.cache.hit, false);
+  assert.deepEqual(Object.keys(first.assetClassBriefings.summaries), ['equities', 'crypto', 'forex', 'commodities', 'macro']);
   const second = await getMacroRegimeState();
   assert.equal(second.cache.hit, true);
+  assert.deepEqual(second.assetClassBriefings.summaries, first.assetClassBriefings.summaries);
   const forced = await getMacroRegimeState({ force: true });
   assert.equal(forced.cache.hit, false);
 });

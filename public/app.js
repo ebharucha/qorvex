@@ -72,8 +72,16 @@
   const stockDetailClose = document.getElementById('stockDetailClose');
   const resultsMeta = document.getElementById('resultsMeta');
   const resultsSubtitle = document.getElementById('resultsSubtitle');
+  const overallCommentary = {
+    stocks: document.getElementById('stocksOverallCommentary'),
+    crypto: document.getElementById('cryptoOverallCommentary'),
+    forex: document.getElementById('forexOverallCommentary'),
+    commodities: document.getElementById('commoditiesOverallCommentary'),
+    macro: document.getElementById('macroOverallCommentary'),
+  };
   let analyzedStocks = [];
   let lastStockTrigger = null;
+  const automaticAnalysisStarted = { stocks: false, crypto: false, forex: false, commodities: false };
 
   // Crypto tab elements
   const cryptoInput = document.getElementById('cryptoInput');
@@ -93,6 +101,44 @@
   const cryptoDetailClose = document.getElementById('cryptoDetailClose');
   let analyzedCryptos = [];
   let lastCryptoTrigger = null;
+
+  // Forex tab elements
+  const forexInput = document.getElementById('forexInput');
+  const forexAnalyzeBtn = document.getElementById('forexAnalyzeBtn');
+  const forexAnalysisError = document.getElementById('forexAnalysisError');
+  const forexPortfolioCard = document.getElementById('forexPortfolioCard');
+  const forexComparisonWrap = document.getElementById('forexComparisonWrap');
+  const forexComparisonBody = document.getElementById('forexComparisonBody');
+  const forexCards = document.getElementById('forexCards');
+  const forexResultsMeta = document.getElementById('forexResultsMeta');
+  const forexResultsSubtitle = document.getElementById('forexResultsSubtitle');
+  const forexDetailModal = document.getElementById('forexDetailModal');
+  const forexDetailTitle = document.getElementById('forexDetailTitle');
+  const forexDetailMeta = document.getElementById('forexDetailMeta');
+  const forexDetailChart = document.getElementById('forexDetailChart');
+  const forexDetailBody = document.getElementById('forexDetailBody');
+  const forexDetailClose = document.getElementById('forexDetailClose');
+  let analyzedForex = [];
+  let lastForexTrigger = null;
+
+  // Commodities tab elements
+  const commoditiesInput = document.getElementById('commoditiesInput');
+  const commoditiesAnalyzeBtn = document.getElementById('commoditiesAnalyzeBtn');
+  const commoditiesAnalysisError = document.getElementById('commoditiesAnalysisError');
+  const commoditiesPortfolioCard = document.getElementById('commoditiesPortfolioCard');
+  const commoditiesComparisonWrap = document.getElementById('commoditiesComparisonWrap');
+  const commoditiesComparisonBody = document.getElementById('commoditiesComparisonBody');
+  const commoditiesCards = document.getElementById('commoditiesCards');
+  const commoditiesResultsMeta = document.getElementById('commoditiesResultsMeta');
+  const commoditiesResultsSubtitle = document.getElementById('commoditiesResultsSubtitle');
+  const commoditiesDetailModal = document.getElementById('commoditiesDetailModal');
+  const commoditiesDetailTitle = document.getElementById('commoditiesDetailTitle');
+  const commoditiesDetailMeta = document.getElementById('commoditiesDetailMeta');
+  const commoditiesDetailChart = document.getElementById('commoditiesDetailChart');
+  const commoditiesDetailBody = document.getElementById('commoditiesDetailBody');
+  const commoditiesDetailClose = document.getElementById('commoditiesDetailClose');
+  let analyzedCommodities = [];
+  let lastCommoditiesTrigger = null;
 
   function setStatus(text, mode) {
     statusText.textContent = text;
@@ -236,6 +282,7 @@
 
   // ---------- Analysis ----------
   async function runAnalysis() {
+    automaticAnalysisStarted.stocks = true;
     const raw = symbolsInput.value.trim();
     const symbols = parseSymbols(raw);
     if (symbols.length === 0) {
@@ -267,8 +314,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbols })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Analysis failed');
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+      if (!res.ok) throw new Error((data && (data.error || data.message)) || (raw && raw.slice(0, 200)) || `HTTP ${res.status}`);
+      if (!data || typeof data !== 'object') throw new Error(`Unexpected server response (HTTP ${res.status}).`);
       renderAnalysis(data);
       setStatus('Analysis ready', 'ok');
     } catch (err) {
@@ -286,6 +336,47 @@
     const parts = input.split(/[\s,;]+/).map(s => s.trim().toUpperCase()).filter(Boolean);
     const valid = parts.filter(s => /^[A-Z0-9.^=\-]{1,15}$/.test(s));
     return [...new Set(valid)].slice(0, 20);
+  }
+
+  function renderAssetClassBriefings(state) {
+    const summaries = state?.assetClassBriefings?.summaries;
+    if (!summaries) {
+      for (const box of Object.values(overallCommentary)) {
+        if (!box) continue;
+        const bias = box.querySelector('.asset-briefing-bias');
+        const headline = box.querySelector('.asset-briefing-headline');
+        const summary = box.querySelector('.asset-briefing-summary');
+        if (bias) {
+          bias.textContent = 'Update needed';
+          bias.className = 'asset-briefing-bias neutral';
+        }
+        if (headline) headline.textContent = 'Restart the Qorvex server to load the Asset Class Briefing.';
+        if (summary) summary.textContent = 'The running /api/macro-regime endpoint returned no assetClassBriefings field, so it is serving a pre-update backend.';
+      }
+      return;
+    }
+    const updated = state.assetClassBriefings.updatedAt || state.cache?.fetchedAt || state.evaluatedAt;
+    const meta = [
+      state.assetClassBriefings.source === 'llm'
+        ? `${state.assetClassBriefings.provider || 'LLM'}${state.assetClassBriefings.model ? ` · ${state.assetClassBriefings.model}` : ''}`
+        : 'Quantitative fallback',
+      updated ? `Updated ${formatAsOf(updated)}` : '',
+      state.dataMode ? `${state.dataMode} data` : '',
+    ].filter(Boolean).join(' · ');
+    for (const [kind, box] of Object.entries(overallCommentary)) {
+      const summaryKey = kind === 'stocks' ? 'equities' : kind;
+      const item = summaries[summaryKey];
+      if (!box || !item) continue;
+      const bias = String(item.bias || 'Neutral').toLowerCase();
+      box.innerHTML = `
+        <div class="overall-commentary-top">
+          <div class="overall-commentary-kicker">Asset Class Briefing</div>
+          <span class="asset-briefing-bias ${esc(bias)}">${esc(item.bias || 'Neutral')}</span>
+        </div>
+        <h3 class="asset-briefing-headline">${esc(item.headline || '')}</h3>
+        <p class="asset-briefing-summary">${esc(item.summary || '')}</p>
+        <p class="overall-commentary-meta">${esc(meta)}</p>`;
+    }
   }
 
   function renderAnalysis(data) {
@@ -395,6 +486,7 @@
   }
 
   async function runCryptoAnalysis() {
+    automaticAnalysisStarted.crypto = true;
     const symbols = parseCryptoSymbols(cryptoInput.value.trim());
     if (symbols.length === 0) {
       cryptoAnalysisError.style.display = 'block';
@@ -424,8 +516,11 @@
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ symbols })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Crypto analysis failed');
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+      if (!res.ok) throw new Error((data && (data.error || data.message)) || (raw && raw.slice(0, 200)) || `HTTP ${res.status}`);
+      if (!data || typeof data !== 'object') throw new Error(`Unexpected server response (HTTP ${res.status}).`);
       renderCryptoAnalysis(data);
       setStatus('Crypto analysis ready', 'ok');
     } catch (err) {
@@ -521,6 +616,273 @@
     if (cryptoDetailModal.open) cryptoDetailModal.close();
   }
 
+  // ---------- Generic market tabs (forex / commodities) ----------
+  const MARKET_CONFIG = {
+    forex: {
+      label: 'FX',
+      apiPath: '/api/forex',
+      param: 'forex',
+      defaultSymbols: 'DX-Y.NYB, EURUSD=X, USDJPY=X, GBPUSD=X, AUDUSD=X, USDCHF=X, USDCAD=X, NZDUSD=X',
+      input: () => forexInput,
+      button: () => forexAnalyzeBtn,
+      errorEl: () => forexAnalysisError,
+      portfolioCard: () => forexPortfolioCard,
+      comparisonWrap: () => forexComparisonWrap,
+      comparisonBody: () => forexComparisonBody,
+      cards: () => forexCards,
+      meta: () => forexResultsMeta,
+      subtitle: () => forexResultsSubtitle,
+      detailModal: () => forexDetailModal,
+      detailTitle: () => forexDetailTitle,
+      detailMeta: () => forexDetailMeta,
+      detailChart: () => forexDetailChart,
+      detailBody: () => forexDetailBody,
+      detailClose: () => forexDetailClose,
+      getAnalyzed: () => analyzedForex,
+      setAnalyzed: (v) => { analyzedForex = v; },
+      getLastTrigger: () => lastForexTrigger,
+      setLastTrigger: (v) => { lastForexTrigger = v; },
+      parse: parseForexSymbols,
+      normalizeForDisplay: (a) => a.displaySymbol || a.symbol,
+      emptyMessage: 'Enter at least one FX symbol (e.g. DXY, EURUSD=X, USDJPY=X).',
+      loadingLead: (syms) => `Analyzing ${syms.join(', ')}…`,
+      loadingSub: 'Fetching FX price history and macro/rates context.',
+      subtitleFn: (ok, data) => ok.length
+        ? `Synthesized view for ${ok.length} FX instrument${ok.length === 1 ? '' : 's'}${data.marketContext ? ' with US Dollar Index benchmark context.' : '.'} Metrics come from recent price history; no equity fundamentals apply.`
+        : 'No FX instruments could be analyzed.',
+      detailAria: (sym) => `View full FX analysis for ${sym}`,
+    },
+    commodities: {
+      label: 'Commodity',
+      apiPath: '/api/commodities',
+      param: 'commodities',
+      defaultSymbols: 'CL=F, HG=F, GC=F, SI=F',
+      input: () => commoditiesInput,
+      button: () => commoditiesAnalyzeBtn,
+      errorEl: () => commoditiesAnalysisError,
+      portfolioCard: () => commoditiesPortfolioCard,
+      comparisonWrap: () => commoditiesComparisonWrap,
+      comparisonBody: () => commoditiesComparisonBody,
+      cards: () => commoditiesCards,
+      meta: () => commoditiesResultsMeta,
+      subtitle: () => commoditiesResultsSubtitle,
+      detailModal: () => commoditiesDetailModal,
+      detailTitle: () => commoditiesDetailTitle,
+      detailMeta: () => commoditiesDetailMeta,
+      detailChart: () => commoditiesDetailChart,
+      detailBody: () => commoditiesDetailBody,
+      detailClose: () => commoditiesDetailClose,
+      getAnalyzed: () => analyzedCommodities,
+      setAnalyzed: (v) => { analyzedCommodities = v; },
+      getLastTrigger: () => lastCommoditiesTrigger,
+      setLastTrigger: (v) => { lastCommoditiesTrigger = v; },
+      parse: parseCommoditySymbols,
+      normalizeForDisplay: (a) => a.displaySymbol || a.symbol,
+      emptyMessage: 'Enter at least one commodity symbol (e.g. CL=F, HG=F, GC=F, SI=F).',
+      loadingLead: (syms) => `Analyzing ${syms.join(', ')}…`,
+      loadingSub: 'Fetching commodity price history and macro/rates context.',
+      subtitleFn: (ok, data) => ok.length
+        ? `Synthesized view for ${ok.length} commodit${ok.length === 1 ? 'y' : 'ies'}${data.marketContext ? ' with benchmark context.' : '.'} Metrics come from recent price history; this is a macro/price-action view (not an equity fundamentals model).`
+        : 'No commodities could be analyzed.',
+      detailAria: (sym) => `View full commodity analysis for ${sym}`,
+    },
+  };
+
+  function parseForexSymbols(input) {
+    if (!input) return [];
+    const ALIASES = { DXY: 'DX-Y.NYB', USDINDEX: 'DX-Y.NYB', DOLLAR: 'DX-Y.NYB', 'US DOLLAR': 'DX-Y.NYB' };
+    const parts = String(input).split(/[\s,;]+/).map(s => s.trim().toUpperCase().replace(/[^A-Z0-9.^=\/\-]/g, '')).filter(Boolean);
+    const out = [];
+    const seen = new Set();
+    for (let part of parts) {
+      let raw = part.replace(/\//g, '');
+      raw = ALIASES[raw] || raw;
+      if (raw === 'DX-Y.NYB') {
+        if (!seen.has(raw)) { seen.add(raw); out.push(raw); }
+        continue;
+      }
+      if (/^[A-Z]{6}$/.test(raw)) raw = raw + '=X';
+      // Accept common Yahoo FX forms (e.g. EURUSD=X, USDSGD=X, SGD=X)
+      if (!/^[A-Z0-9.^=\-]{2,20}$/.test(raw) || !raw.includes('=')) continue;
+      if (!seen.has(raw)) { seen.add(raw); out.push(raw); }
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  function parseCommoditySymbols(input) {
+    if (!input) return [];
+    const ALIASES = {
+      OIL: 'CL=F', CRUDE: 'CL=F', WTI: 'CL=F', CRUDEOIL: 'CL=F', CL: 'CL=F',
+      BRENT: 'BZ=F', BZ: 'BZ=F',
+      GOLD: 'GC=F', XAU: 'GC=F', GC: 'GC=F',
+      SILVER: 'SI=F', XAG: 'SI=F', SI: 'SI=F',
+      COPPER: 'HG=F', HG: 'HG=F',
+      NATGAS: 'NG=F', GAS: 'NG=F', NG: 'NG=F',
+    };
+    const tokens = String(input).split(/[\n,;]+/).flatMap(chunk => chunk.trim().split(/\s+/)).map(s => s.trim().toUpperCase()).filter(Boolean);
+    const normParts = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (tokens[i] === 'CRUDE' && tokens[i + 1] === 'OIL') { normParts.push('CRUDEOIL'); i++; continue; }
+      if (tokens[i] === 'NATURAL' && tokens[i + 1] === 'GAS') { normParts.push('NATGAS'); i++; continue; }
+      normParts.push(tokens[i]);
+    }
+    const out = [];
+    const seen = new Set();
+    for (let part of normParts) {
+      part = part.replace(/[^A-Z0-9.^=\-]/g, '');
+      if (!part) continue;
+      const sym = ALIASES[part] || part;
+      if (!/^[A-Z0-9.^=\-]{2,20}$/.test(sym)) continue;
+      if (!seen.has(sym)) { seen.add(sym); out.push(sym); }
+      if (out.length >= 20) break;
+    }
+    return out;
+  }
+
+  async function runMarketAnalysis(kind) {
+    automaticAnalysisStarted[kind] = true;
+    const cfg = MARKET_CONFIG[kind];
+    if (!cfg) return;
+    const symbols = cfg.parse(cfg.input().value.trim());
+    if (symbols.length === 0) {
+      cfg.errorEl().style.display = 'block';
+      cfg.errorEl().textContent = cfg.emptyMessage;
+      return;
+    }
+
+    const url = new URL(window.location.href);
+    url.searchParams.set(cfg.param, symbols.join(','));
+    window.history.replaceState({}, '', url);
+
+    cfg.errorEl().style.display = 'none';
+    cfg.portfolioCard().style.display = 'none';
+    cfg.comparisonWrap().style.display = 'none';
+    cfg.cards().innerHTML = `
+      <div class="card loading-card">
+        <div class="spinner"></div>
+        <div>${esc(cfg.loadingLead(symbols))}</div>
+        <div style="font-size:12px;color:var(--mr-dim);margin-top:6px;">${esc(cfg.loadingSub)}</div>
+      </div>`;
+    cfg.button().disabled = true;
+    setStatus(`Analyzing ${cfg.label.toLowerCase()}...`, 'loading');
+
+    try {
+      const res = await fetch(cfg.apiPath, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbols })
+      });
+      const raw = await res.text();
+      let data = null;
+      try { data = raw ? JSON.parse(raw) : null; } catch { data = null; }
+      if (!res.ok) {
+        const msg = (data && (data.error || data.message)) || (raw && raw.slice(0, 200)) || `HTTP ${res.status}`;
+        throw new Error(msg);
+      }
+      if (!data || typeof data !== 'object') throw new Error(`Unexpected server response (HTTP ${res.status}).`);
+      renderMarketAnalysis(kind, data);
+      setStatus(`${cfg.label} analysis ready`, 'ok');
+    } catch (err) {
+      cfg.cards().innerHTML = '';
+      cfg.errorEl().style.display = 'block';
+      cfg.errorEl().textContent = `${cfg.label} analysis failed: ` + (err.message || String(err));
+      setStatus('Error', 'error');
+    } finally {
+      cfg.button().disabled = false;
+    }
+  }
+
+  function renderMarketAnalysis(kind, data) {
+    const cfg = MARKET_CONFIG[kind];
+    const results = data.results || [];
+    const ok = results.filter(r => r.ok);
+    const failed = results.filter(r => !r.ok);
+
+    cfg.meta().textContent = data.asOf ? `Updated ${formatAsOf(data.asOf)}` : '';
+    cfg.subtitle().textContent = cfg.subtitleFn(ok, data);
+
+    if (data.portfolio && ok.length > 0) {
+      cfg.portfolioCard().style.display = 'block';
+      cfg.portfolioCard().innerHTML = renderPortfolio(data.portfolio, data.marketContext);
+    } else {
+      cfg.portfolioCard().style.display = 'none';
+    }
+
+    if (ok.length > 1) {
+      cfg.comparisonWrap().style.display = 'block';
+      cfg.comparisonBody().innerHTML = ok.map(renderComparisonRow).join('');
+    } else {
+      cfg.comparisonWrap().style.display = 'none';
+      cfg.comparisonBody().innerHTML = '';
+    }
+
+    let html = '';
+    if (failed.length > 0) {
+      html += failed.map(f => `
+        <div class="card error-card">
+          <div class="error-card-title">${esc(f.symbol)} — could not analyze</div>
+          <div class="error-card-msg">${esc(f.error || 'Unknown error')}</div>
+        </div>`).join('');
+    }
+    cfg.setAnalyzed(ok);
+    html += ok.map(a => renderMarketListItem(kind, a)).join('');
+    cfg.cards().innerHTML = html || '<div class="card loading-card">No results.</div>';
+  }
+
+  function renderMarketListItem(kind, a) {
+    const cfg = MARKET_CONFIG[kind];
+    const m = a.metrics || {};
+    const returns = m.returns || {};
+    const score = a.signal?.score;
+    const thesis = (a.deepDive?.summary || buildFallbackSummary(a)).split(/(?<=[.!?])\s/)[0];
+    const display = cfg.normalizeForDisplay(a);
+    const name = a.name || display;
+    const category = a.instrument?.category ? ` · ${esc(a.instrument.category)}` : '';
+    return `
+      <button type="button" class="card stock-list-item" data-${kind}-symbol="${esc(a.symbol)}" aria-haspopup="dialog" aria-label="${esc(cfg.detailAria(display))}">
+        <span class="stock-list-main">
+          <span class="stock-list-identity">
+            <strong>${esc(display)}</strong>
+            <span>${esc(name)}${category}</span>
+          </span>
+          <span class="stock-list-thesis">${esc(truncate(thesis, 170))}</span>
+        </span>
+        <span class="stock-list-data">
+          <span class="stock-list-price">${esc(fmtPrice(a.price, a.currency || 'USD'))}</span>
+          <span class="stock-list-change ${colorClass(a.change1dPct)}">${esc(fmtPct(a.change1dPct))} today</span>
+          <span class="stock-list-meta">
+            ${scoreBadge(score)}
+            ${regimePill(a.trend?.regime)}
+          </span>
+          <span class="stock-list-return">1M ${esc(fmtPct(returns.m1, 1))} · 3M ${esc(fmtPct(returns.m3, 1))}</span>
+        </span>
+        <span class="stock-list-open" aria-hidden="true">View details&nbsp; →</span>
+      </button>`;
+  }
+
+  function openMarketDetail(kind, symbol, trigger) {
+    const cfg = MARKET_CONFIG[kind];
+    const asset = cfg.getAnalyzed().find(a => a.symbol === symbol);
+    if (!asset) return;
+    cfg.setLastTrigger(trigger || document.activeElement);
+    const display = cfg.normalizeForDisplay(asset);
+    cfg.detailTitle().textContent = `${display} · ${asset.name || display}`;
+    cfg.detailMeta().textContent = `${fmtPrice(asset.price, asset.currency || 'USD')} · ${fmtPct(asset.change1dPct)} today · ${asset.asOf || '—'}`;
+    cfg.detailMeta().className = `stock-modal-meta ${colorClass(asset.change1dPct)}`;
+    cfg.detailChart().href = tradingViewUrl(asset.chartSymbol || asset.symbol);
+    cfg.detailChart().title = `Open ${display} chart in TradingView (20 SMA, 50 EMA, Volume, RSI)`;
+    cfg.detailBody().innerHTML = renderStockCard(asset, { crypto: kind === 'crypto', market: kind });
+    cfg.detailModal().showModal();
+    cfg.detailClose().focus();
+  }
+
+  function closeMarketDetail(kind) {
+    const cfg = MARKET_CONFIG[kind];
+    if (cfg.detailModal().open) cfg.detailModal().close();
+  }
+
+
   function formatAsOf(iso) {
     try {
       const d = new Date(iso);
@@ -592,6 +954,10 @@
 
   function renderStockCard(a, opts = {}) {
     const isCrypto = !!opts.crypto;
+    const market = opts.market || (isCrypto ? 'crypto' : 'stock');
+    const isFx = market === 'forex';
+    const isCommodity = market === 'commodities';
+    const isNonEquityMarket = isCrypto || isFx || isCommodity;
     const m = a.metrics || {};
     const r = m.returns || {};
     const f = a.fundamentals;
@@ -681,7 +1047,7 @@
 
     const keyQuestions = (dd.keyQuestions || []).length ? `
       <div class="insight-block">
-        <h4 class="block-title">${isCrypto ? 'Questions that matter (beyond the chart)' : 'Questions that matter (beyond the quote page)'}</h4>
+        <h4 class="block-title">${isNonEquityMarket ? 'Questions that matter (beyond the chart)' : 'Questions that matter (beyond the quote page)'}</h4>
         <ul class="kq-list">
           ${dd.keyQuestions.map(q => `<li>${esc(q)}</li>`).join('')}
         </ul>
@@ -698,6 +1064,10 @@
     const nonEquity = ['cash_equivalent', 'fixed_income'].includes(a.instrument?.assetClass);
     const fundamentalsBlock = isCrypto
       ? `<div class="no-fundamentals">Equity fundamentals such as P/E, earnings, margins, and revenue growth do not apply to crypto assets. Focus instead on liquidity, volume and participation, realized volatility, Bitcoin-relative strength, token emissions/unlocks, network or protocol usage, and custody/regulatory risk. The figures above are derived from public price and volume history only.</div>`
+      : isFx
+        ? `<div class="no-fundamentals">Equity fundamentals such as P/E, earnings, margins, and cash flow do not apply to FX pairs. Focus instead on rate differentials, central-bank policy, inflation/growth surprises, positioning/flows, and macro risk sentiment. The figures above are derived from public price history and macro context only.</div>`
+        : isCommodity
+          ? `<div class="no-fundamentals">Equity fundamentals such as P/E, earnings, margins, and cash flow do not apply to commodities. Focus instead on supply/demand balances, inventories, USD/rates, seasonality, and macro growth or geopolitical drivers. The figures above are derived from public price history and macro context only.</div>`
       : nonEquity
         ? `<div class="no-fundamentals">${a.instrument?.assetClass === 'cash_equivalent'
             ? 'Equity fundamentals such as P/E, margins, and revenue growth do not apply to a Treasury-bill ETF. Focus on yield, duration, liquidity role, and credit quality of the underlying holdings.'
@@ -753,7 +1123,11 @@
           <div class="deep-dive">
             <div class="deep-dive-header">
               <h3 class="deep-dive-title">The deeper read</h3>
-              <span class="deep-dive-badge">${isCrypto ? 'Liquidity & flow context' : 'Beyond a quote page'}</span>
+              <span class="deep-dive-badge">${isCrypto ? 'Liquidity & flow context' : isFx ? 'Macro & rates context' : isCommodity ? 'Supply/demand & macro context' : 'Beyond a quote page'}</span>
+            </div>
+            <div class="insight-block" style="margin:0 0 14px 0;padding:12px 14px;border:1px solid var(--mr-border-soft);border-left:4px solid #2f7d66;background:rgba(47,125,102,0.06);border-radius:10px;">
+              <h4 class="block-title" style="margin-bottom:6px;">Actionable read</h4>
+              <p style="margin:0;font-size:13px;line-height:1.7;color:var(--mr-ink);">${esc(actionableRead(a))}</p>
             </div>
             <p class="deep-dive-summary">${esc(dd.summary || buildFallbackSummary(a))}</p>
             ${ddItems ? `<div class="deep-dive-grid">${ddItems}</div>` : ''}
@@ -799,7 +1173,7 @@
           ${invalidation}
 
           <div class="fundamentals-block">
-            <h4 class="block-title" style="margin-bottom:12px;">${isCrypto ? 'Market structure & token context' : 'Fundamental snapshot'}${isCrypto || !f ? ' <span class="count">(no equity fundamentals)</span>' : ''}</h4>
+            <h4 class="block-title" style="margin-bottom:12px;">${isCrypto ? 'Market structure & token context' : isFx ? 'FX & macro context' : isCommodity ? 'Commodity & macro context' : 'Fundamental snapshot'}${isNonEquityMarket || !f ? ' <span class="count">(no equity fundamentals)</span>' : ''}</h4>
             ${fundamentalsBlock}
           </div>
 
@@ -814,6 +1188,49 @@
     const m = a.metrics || {};
     const r = m.returns || {};
     return `${a.name || a.symbol} is trading at ${fmtPrice(a.price, a.currency)} with a ${humanRegime(a.trend?.regime)} trend. 1M return ${fmtPct(r.m1)}, 3M ${fmtPct(r.m3)}, annualized volatility ${m.annualizedVolPct != null ? fmtNum(m.annualizedVolPct,1)+'%' : 'n/a'}.`;
+  }
+
+  function actionableRead(a) {
+    const p = a.instrument || {};
+    const sig = a.signal || {};
+    const label = String(sig.label || '').toLowerCase();
+    const trend = String(a.trend?.regime || '').toLowerCase();
+    const dd = a.deepDive || {};
+    const supports = dd.keyLevels?.supports || a.levels?.supports || [];
+    const resist = dd.keyLevels?.resistances || a.levels?.resistances || [];
+    const support = supports[0] != null ? fmtNum(supports[0], 2) : null;
+    const resistTxt = resist[0] != null ? fmtNum(resist[0], 2) : null;
+
+    if (p.assetClass === 'cash_equivalent') {
+      return 'Actionable read (heuristic): Hold as cash/liquidity reserve. Judge it by yield and role in the portfolio, not price trend. Consider deploying only when you have a better risk-adjusted opportunity.';
+    }
+    if (p.assetClass === 'fixed_income') {
+      return `Actionable read (heuristic): Treat as a rates/spread position, not an equity momentum trade. ${trend.includes('downtrend') ? 'Current price weakness mainly reflects yield/spread pressure; add only if the duration/credit role fits your plan.' : 'Use it for diversification/income; size based on duration and credit risk.'}`;
+    }
+
+    let stance = 'Neutral / wait for confirmation';
+    let action = 'Do not chase. Wait for a clearer break above resistance or a hold above support with improving momentum.';
+    if (label === 'role_based') {
+      stance = 'Role-based holding';
+      action = 'Evaluate based on the asset’s intended portfolio role rather than chart momentum.';
+    } else if (label.includes('constructive') && !label.includes('moderately')) {
+      stance = 'Constructive';
+      action = `Bias is positive, but avoid chasing extended moves.${support ? ` Prefer pullbacks toward support (~${support})` : ' Prefer pullbacks'}${resistTxt ? `; reassess if it fails below support or stalls near resistance (~${resistTxt}).` : '; reassess if support breaks.'}`;
+    } else if (label.includes('moderately_constructive')) {
+      stance = 'Moderately constructive';
+      action = `Mild positive bias. ${support ? `Look for support near ${support} to hold` : 'Look for support to hold'} before adding; use small size and clear invalidation.`;
+    } else if (label.includes('moderately_cautious')) {
+      stance = 'Moderately cautious';
+      action = `Mixed/soft setup. ${resistTxt ? `Wait for reclaim of resistance (~${resistTxt})` : 'Wait for trend improvement'} before taking new risk; keep position size small if already holding.`;
+    } else if (label.includes('cautious')) {
+      stance = 'Cautious';
+      action = `Downside risk is elevated. Avoid new buys until price stabilizes${support ? ` (watch ${support})` : ''} and momentum improves; existing holders should define a clear exit/invalidation.`;
+    } else {
+      stance = 'Neutral / mixed';
+      action = `${trend.includes('uptrend') ? 'Trend is up but signal is mixed.' : trend.includes('downtrend') ? 'Trend is down but may be stabilizing.' : 'Range-bound/mixed.'} Wait for confirmation: ${resistTxt ? `break above ${resistTxt}` : 'upside breakout'} for bullish case${support ? `, or loss of ${support}` : ''} for bearish case.`;
+    }
+
+    return `Actionable read (heuristic, not advice): ${stance}. ${action}`;
   }
 
   function renderFundamentals(f, currency) {
@@ -1796,7 +2213,12 @@
   }
 
   function tradingViewUrl(symbol) {
-    return window.qorvexTradingViewChart?.url(symbol) || '#';
+    const normalized = String(symbol || '').trim().toUpperCase();
+    if (!normalized) return '#';
+    // Use TradingView's full chart page for "Open chart" links (more reliable than widgetembed in a new tab).
+    const url = new URL('https://www.tradingview.com/chart/');
+    url.searchParams.set('symbol', normalized);
+    return url.toString();
   }
 
   function buildPortfolioDetail(row) {
@@ -1925,7 +2347,7 @@
 
   // ---------- Tabs ----------
   function setActiveTab(tab, options = {}) {
-    const allowed = ['stocks', 'crypto', 'macro', 'portfolio'];
+    const allowed = ['stocks', 'crypto', 'forex', 'commodities', 'macro', 'portfolio'];
     const target = allowed.includes(tab) ? tab : 'stocks';
     tabButtons.forEach(btn => {
       const isActive = btn.getAttribute('data-tab') === target;
@@ -1994,6 +2416,25 @@
     }
   });
 
+  forexAnalyzeBtn.addEventListener('click', () => runMarketAnalysis('forex'));
+  forexCards.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-forex-symbol]');
+    if (item) openMarketDetail('forex', item.dataset.forexSymbol, item);
+  });
+  forexDetailClose.addEventListener('click', () => closeMarketDetail('forex'));
+  forexDetailModal.addEventListener('click', (e) => { if (e.target === forexDetailModal) closeMarketDetail('forex'); });
+  forexDetailModal.addEventListener('close', () => { if (lastForexTrigger?.isConnected) lastForexTrigger.focus(); lastForexTrigger = null; });
+  forexInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runMarketAnalysis('forex'); } });
+
+  commoditiesAnalyzeBtn.addEventListener('click', () => runMarketAnalysis('commodities'));
+  commoditiesCards.addEventListener('click', (e) => {
+    const item = e.target.closest('[data-commodities-symbol]');
+    if (item) openMarketDetail('commodities', item.dataset.commoditiesSymbol, item);
+  });
+  commoditiesDetailClose.addEventListener('click', () => closeMarketDetail('commodities'));
+  commoditiesDetailModal.addEventListener('click', (e) => { if (e.target === commoditiesDetailModal) closeMarketDetail('commodities'); });
+  commoditiesDetailModal.addEventListener('close', () => { if (lastCommoditiesTrigger?.isConnected) lastCommoditiesTrigger.focus(); lastCommoditiesTrigger = null; });
+
   analyzePortfolioBtn.addEventListener('click', runPortfolioAnalysis);
   holdingsInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
@@ -2022,6 +2463,20 @@
     });
   });
 
+  document.querySelectorAll('[data-forex-sample]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      forexInput.value = btn.getAttribute('data-forex-sample') || '';
+      forexInput.focus();
+    });
+  });
+
+  document.querySelectorAll('[data-commodities-sample]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      commoditiesInput.value = btn.getAttribute('data-commodities-sample') || '';
+      commoditiesInput.focus();
+    });
+  });
+
   document.querySelectorAll('[data-options-sample]').forEach(btn => {
     btn.addEventListener('click', () => {
       optionsInput.value = btn.getAttribute('data-options-sample') || '';
@@ -2035,10 +2490,12 @@
     const params = new URLSearchParams(window.location.search);
     const symbols = params.get('symbols');
     const cryptos = params.get('cryptos');
+    const forex = params.get('forex');
+    const commodities = params.get('commodities');
     const tab = params.get('tab');
 
     const tabTarget = tab === 'regime' ? 'macro' : tab;
-    if (['stocks', 'crypto', 'macro', 'portfolio'].includes(tabTarget)) {
+    if (['stocks', 'crypto', 'forex', 'commodities', 'macro', 'portfolio'].includes(tabTarget)) {
       setActiveTab(tabTarget, { updateUrl: false });
     } else {
       setActiveTab('stocks', { updateUrl: false });
@@ -2058,6 +2515,22 @@
       runCryptoAnalysis();
     } else {
       cryptoInput.value = 'BTC-USD, ETH-USD, SOL-USD';
+    }
+
+    if (forex) {
+      forexInput.value = forex;
+      setActiveTab('forex', { updateUrl: false });
+      runMarketAnalysis('forex');
+    } else {
+      forexInput.value = 'DX-Y.NYB, EURUSD=X, USDJPY=X, GBPUSD=X, AUDUSD=X, USDCHF=X, USDCAD=X, NZDUSD=X';
+    }
+
+    if (commodities) {
+      commoditiesInput.value = commodities;
+      setActiveTab('commodities', { updateUrl: false });
+      runMarketAnalysis('commodities');
+    } else {
+      commoditiesInput.value = 'CL=F, HG=F, GC=F, SI=F';
     }
   }
 
@@ -2084,6 +2557,26 @@
   }
 
   initFromUrl();
+  document.addEventListener('qorvex:macroregime', (event) => renderAssetClassBriefings(event.detail));
+  if (window.qorvexMacroRegimeStore?.fetch) {
+    window.qorvexMacroRegimeStore.fetch()
+      .then(renderAssetClassBriefings)
+      .catch((error) => {
+        for (const box of Object.values(overallCommentary)) {
+          if (!box) continue;
+          const summary = box.querySelector('.asset-briefing-summary');
+          if (summary) summary.textContent = `Synchronized briefing unavailable: ${error?.message || 'macro snapshot could not be loaded'}.`;
+        }
+      });
+  }
+  function ensureTabAnalysis(tab) {
+    if (automaticAnalysisStarted[tab]) return;
+    if (tab === 'stocks') void runAnalysis();
+    else if (tab === 'crypto') void runCryptoAnalysis();
+    else if (tab === 'forex' || tab === 'commodities') void runMarketAnalysis(tab);
+  }
+  ensureTabAnalysis(tabButtons.find(btn => btn.classList.contains('active'))?.getAttribute('data-tab') || 'stocks');
+  document.addEventListener('qorvex:tabchange', (event) => ensureTabAnalysis(event.detail?.tab));
   [holdingsInput, optionsInput, cashInput].forEach(input => {
     input.addEventListener('input', savePortfolioConfig);
     input.addEventListener('change', savePortfolioConfig);

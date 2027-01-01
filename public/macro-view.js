@@ -70,6 +70,26 @@
       ${delta.shifted ? `<div class="mv-shift">Shifted from Q${esc(delta.priorQuadrant)} ${esc(delta.priorRegimeName)} over the past ${esc(delta.days || 7)} days.</div>` : ''}`;
   }
 
+  function renderOverallCommentary(state, macro) {
+    const target = document.getElementById('macroOverallCommentary');
+    if (!target) return;
+    const item = state.assetClassBriefings?.summaries?.macro;
+    if (!item) return;
+    const bias = String(item.bias || 'Neutral').toLowerCase();
+    const source = state.assetClassBriefings.source === 'llm'
+      ? `${state.assetClassBriefings.provider || 'LLM'}${state.assetClassBriefings.model ? ` · ${state.assetClassBriefings.model}` : ''}`
+      : 'Quantitative fallback';
+    const updated = state.assetClassBriefings.updatedAt || state.cache?.fetchedAt || state.evaluatedAt;
+    target.innerHTML = `
+      <div class="overall-commentary-top">
+        <div class="overall-commentary-kicker">Asset Class Briefing</div>
+        <span class="asset-briefing-bias ${esc(bias)}">${esc(item.bias || 'Neutral')}</span>
+      </div>
+      <h3 class="asset-briefing-headline">${esc(item.headline || '')}</h3>
+      <p class="asset-briefing-summary">${esc(item.summary || '')}</p>
+      <p class="overall-commentary-meta">${esc(source)}${updated ? ` · Updated ${esc(fmtTime(updated))}` : ''}${state.dataMode ? ` · ${esc(state.dataMode)} data` : ''}</p>`;
+  }
+
   function renderIndicators(state) {
     const items = state.indicators || [];
     if (!items.length) return '<div class="mv-empty">Indicators unavailable.</div>';
@@ -148,6 +168,7 @@
         throw regimeRes.reason || new Error('Could not load macro regime state');
       }
 
+      renderOverallCommentary(state, macro);
       document.getElementById('mvVerdict').innerHTML = renderVerdict(state);
       document.getElementById('mvIndicators').innerHTML = renderIndicators(state);
       document.getElementById('mvInternals').innerHTML = renderInternals(state);
@@ -177,4 +198,5 @@
   document.addEventListener('qorvex:tabchange', (e) => {
     if (e.detail?.tab === 'macro' && !loaded) load();
   });
+  if (root.classList.contains('active') && !loaded) load();
 })();
